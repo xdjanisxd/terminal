@@ -203,14 +203,16 @@ impl TerminalState {
         }
         let live_origin = self.selection_history_origin() + self.scrollback_len();
         if self.selection.is_some_and(|selection| {
-            selection
-                .reflow_points()
-                .iter()
-                .any(|point| point.row < live_origin)
+            !selection.is_copy_mode()
+                && selection
+                    .reflow_points()
+                    .iter()
+                    .any(|point| point.row < live_origin)
         }) {
             self.clear_selection();
         }
         self.screen.erase_scrollback();
+        self.reconcile_copy_mode();
     }
 
     pub(crate) fn keyboard_reporting_request(&mut self, action: u8, flags: u16, mode: u16) {
@@ -519,10 +521,16 @@ impl TerminalState {
         self.screen.active_kind()
     }
 
+    fn clear_selection_for_screen_change(&mut self) {
+        if !self.exit_copy_mode() {
+            self.clear_selection();
+        }
+    }
+
     /// Activates the independent primary screen without modifying either screen.
     pub fn switch_to_primary_screen(&mut self) {
         self.grapheme_anchor = None;
-        self.clear_selection();
+        self.clear_selection_for_screen_change();
         self.screen.switch_to(ScreenKind::Primary);
         self.sync_keyboard_reporting();
     }
@@ -530,7 +538,7 @@ impl TerminalState {
     /// Activates the independent alternate screen without modifying either screen.
     pub fn switch_to_alternate_screen(&mut self) {
         self.grapheme_anchor = None;
-        self.clear_selection();
+        self.clear_selection_for_screen_change();
         self.screen.switch_to(ScreenKind::Alternate);
         self.sync_keyboard_reporting();
     }
@@ -569,7 +577,7 @@ impl TerminalState {
     /// and saved-cursor state. Terminal-global state is not modified.
     pub fn enter_alternate_screen_1047(&mut self) {
         self.grapheme_anchor = None;
-        self.clear_selection();
+        self.clear_selection_for_screen_change();
         self.screen.enter_alternate_screen_1047();
         self.sync_keyboard_reporting();
     }
@@ -577,7 +585,7 @@ impl TerminalState {
     /// Activates the primary screen for DEC private mode 1047 without restoring saved state.
     pub fn leave_alternate_screen_1047(&mut self) {
         self.grapheme_anchor = None;
-        self.clear_selection();
+        self.clear_selection_for_screen_change();
         self.screen.leave_alternate_screen_1047();
         self.sync_keyboard_reporting();
     }
@@ -590,7 +598,7 @@ impl TerminalState {
     pub fn enter_alternate_screen_1049(&mut self) {
         self.grapheme_anchor = None;
         if self.active_screen() == ScreenKind::Primary {
-            self.clear_selection();
+            self.clear_selection_for_screen_change();
             self.save_cursor();
             self.screen.enter_alternate_screen_1047();
             self.sync_keyboard_reporting();
@@ -604,7 +612,7 @@ impl TerminalState {
     /// Primary slot is a safe no-op.
     pub fn leave_alternate_screen_1049(&mut self) {
         self.grapheme_anchor = None;
-        self.clear_selection();
+        self.clear_selection_for_screen_change();
         self.screen.leave_alternate_screen_1047();
         self.sync_keyboard_reporting();
         self.restore_cursor();
@@ -1222,6 +1230,7 @@ impl TerminalState {
             &mut self.selection,
             self.terminal_modes.auto_wrap() == AutoWrapMode::Enabled,
         );
+        self.reconcile_copy_mode();
         self.horizontal_tab_stops.resize(dimensions.columns());
     }
 

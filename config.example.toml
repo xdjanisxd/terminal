@@ -93,12 +93,17 @@ ansi = [
 # resize_pane_right, resize_pane_up, resize_pane_down, focus_pane_left,
 # focus_pane_right, focus_pane_up, focus_pane_down, toggle_pane_zoom,
 # close_pane, rename_tab, select_left, select_right, select_word_left,
-# select_word_right.
+# select_word_right, toggle_copy_mode.
 
 # Copy the current terminal selection to the clipboard.
 [[bindings]]
 key = "Ctrl+Shift+C"
 command = "copy"
+
+# Navigate and copy terminal output with the keyboard.
+[[bindings]]
+key = "Ctrl+Shift+X"
+command = "toggle_copy_mode"
 
 # Paste clipboard text into the focused pane.
 [[bindings]]

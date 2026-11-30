@@ -468,6 +468,7 @@ fn semantic_colors(preset: ThemePreset) -> Option<(Rgb, Rgb, Rgb, Rgb, Rgb, Rgb)
 #[serde(rename_all = "snake_case")]
 pub enum Command {
     Copy,
+    ToggleCopyMode,
     SelectLeft,
     SelectRight,
     SelectWordLeft,
@@ -641,6 +642,7 @@ impl Default for Config {
             projects: Vec::new(),
             bindings: [
                 ("Ctrl+Shift+C", Command::Copy),
+                ("Ctrl+Shift+X", Command::ToggleCopyMode),
                 ("Ctrl+Shift+V", Command::Paste),
                 #[cfg(target_os = "linux")]
                 ("Shift+Insert", Command::Paste),
@@ -1625,6 +1627,23 @@ args = ["-NoLogo", "two words", "", "'literal'"]
         assert!(config.bindings[0].key.control);
         assert!(config.bindings[0].key.shift);
         assert_eq!(config.bindings[0].command, Command::ClosePane);
+    }
+
+    #[test]
+    fn copy_mode_can_be_rebound() {
+        assert!(Config::default().bindings.contains(&Binding {
+            key: parse_chord("Ctrl+Shift+X").unwrap(),
+            command: Command::ToggleCopyMode,
+        }));
+        let config =
+            Config::parse("[[bindings]]\nkey = 'Alt+C'\ncommand = 'toggle_copy_mode'").unwrap();
+        assert_eq!(
+            config.bindings,
+            [Binding {
+                key: parse_chord("Alt+C").unwrap(),
+                command: Command::ToggleCopyMode,
+            }]
+        );
     }
 
     #[test]

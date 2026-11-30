@@ -401,7 +401,7 @@ The complete command names accepted in a binding are:
 
 | Area | Commands |
 | --- | --- |
-| Clipboard and scrollback | `copy`, `paste`, `page_up`, `page_down` |
+| Clipboard and scrollback | `copy`, `paste`, `page_up`, `page_down`, `toggle_copy_mode` |
 | Keyboard selection | `select_left`, `select_right`, `select_word_left`, `select_word_right` |
 | Font | `increase_font_size`, `decrease_font_size`, `reset_font_size` |
 | Pickers and workspaces | `open_palette`, `open_url_hints`, `open_tab_picker`, `save_current_workspace`, `set_pane_startup_command`, `clear_pane_startup_command`, `open_workspace_picker`, `delete_workspace`, `open_target` |
@@ -411,6 +411,10 @@ These are command names, not all default shortcuts. The example has every
 default binding with a short comment. The command palette also lists app
 commands and project actions. `rename_tab` prompts for a local title;
 palette and prompt input do not reach the PTY.
+
+`toggle_copy_mode` defaults to `Ctrl+Shift+X` and is available as **Copy Mode**
+in the command palette. If you use an explicit binding list, add this action
+to assign a shortcut. See [the Copy Mode controls](../README.md#default-keyboard-shortcuts).
 
 `open_url_hints` defaults to Ctrl+Shift+U. Explicit binding lists replace defaults,
 and configured chords take precedence during Hint Mode. The mode accepts

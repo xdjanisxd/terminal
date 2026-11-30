@@ -72,6 +72,7 @@ pub(crate) fn drawing(
         cells,
         cursor: None,
         cursor_color: theme.cursor,
+        copy_mode_border: false,
         surface_background: background,
         scrollbar: None,
         scrollbar_hover: None,

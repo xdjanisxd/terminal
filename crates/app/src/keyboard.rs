@@ -68,6 +68,10 @@ impl KeyboardState {
         }
         false
     }
+    pub(super) fn discard_press(&mut self, physical: PhysicalKey) {
+        self.unconsume(physical);
+        self.take(physical);
+    }
     fn unconsume(&mut self, physical: PhysicalKey) {
         for key in &mut self.consumed {
             if *key == Some(physical) {

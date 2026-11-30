@@ -1,5 +1,8 @@
 use crate::{CellOccupancy, ScreenKind, TerminalState};
 
+mod copy_mode;
+pub use copy_mode::CopyModeMotion;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 struct SelectionPoint {
     row: usize,
@@ -10,6 +13,7 @@ struct SelectionPoint {
 enum SelectionUnit {
     Caret,
     Cell,
+    CopyMode,
     Word,
     Line,
 }
@@ -26,6 +30,10 @@ pub(crate) struct Selection {
 }
 
 impl Selection {
+    pub(crate) fn is_copy_mode(self) -> bool {
+        self.unit == SelectionUnit::CopyMode
+    }
+
     pub(crate) fn reflow_points(self) -> [crate::reflow::ReflowPoint; 4] {
         [
             self.anchor_start,
@@ -49,7 +57,10 @@ impl Selection {
         last: usize,
         columns: usize,
     ) -> bool {
-        if points.iter().all(|p| p.mapped.0 < origin) || points.iter().all(|p| p.mapped.0 > last) {
+        if !self.is_copy_mode()
+            && (points.iter().all(|p| p.mapped.0 < origin)
+                || points.iter().all(|p| p.mapped.0 > last))
+        {
             return false;
         }
         let limit = if self.unit == SelectionUnit::Caret {
@@ -298,8 +309,10 @@ impl TerminalState {
     }
 
     pub fn has_selection(&self) -> bool {
-        self.selection
-            .is_some_and(|selection| selection.screen == self.active_screen())
+        self.selection.is_some_and(|selection| {
+            selection.screen == self.active_screen()
+                && (!selection.is_copy_mode() || selection.active)
+        })
     }
 
     pub fn clear_selection(&mut self) -> bool {
@@ -318,7 +331,12 @@ impl TerminalState {
         };
         let (start, end) = selection_bounds(selection);
         let wrapped = self.selection_row_wrap_columns(point.row);
-        if selection.unit == SelectionUnit::Caret && wrapped != 0 && point.column >= wrapped {
+        if matches!(
+            selection.unit,
+            SelectionUnit::Caret | SelectionUnit::CopyMode
+        ) && wrapped != 0
+            && point.column >= wrapped
+        {
             return false;
         }
         if end.row < self.selection_history_origin() {
@@ -344,6 +362,7 @@ impl TerminalState {
         if start > end {
             return None;
         }
+        let copy_mode = selection.is_copy_mode();
         let mut result = String::new();
         for row in start.row..=end.row {
             if row != start.row && !self.selection_row_wrapped(row - 1) {
@@ -366,13 +385,19 @@ impl TerminalState {
             } else {
                 right
             };
-            // Erased padding before a hard break is not logical text. Explicit
-            // spaces remain printable cells and must survive copy and reflow.
-            let right = if selection.unit == SelectionUnit::Caret && wrapped == 0 && row < end.row {
+            // Trim erased padding while preserving explicitly printed spaces.
+            let trim_padding = wrapped == 0
+                && (copy_mode || (selection.unit == SelectionUnit::Caret && row < end.row));
+            let right = if trim_padding {
                 (left..right)
                     .rfind(|&column| {
-                        self.selection_cell(row, column)
-                            .is_some_and(|cell| *cell != crate::Cell::default())
+                        self.selection_cell(row, column).is_some_and(|cell| {
+                            if copy_mode {
+                                cell.has_printable_base()
+                            } else {
+                                *cell != crate::Cell::default()
+                            }
+                        })
                     })
                     .map_or(left, |column| column + 1)
             } else {
@@ -388,7 +413,10 @@ impl TerminalState {
                 line.push(cell.character());
                 line.extend(cell.grapheme_tail().iter().copied());
             }
-            if selection.unit == SelectionUnit::Caret || (wrapped != 0 && row < end.row) {
+            if selection.unit == SelectionUnit::Caret
+                || copy_mode
+                || (wrapped != 0 && row < end.row)
+            {
                 result.push_str(&line);
             } else {
                 result.push_str(line.trim_end_matches(' '));
@@ -425,7 +453,7 @@ impl TerminalState {
         unit: SelectionUnit,
     ) -> (SelectionPoint, SelectionPoint) {
         match unit {
-            SelectionUnit::Cell | SelectionUnit::Caret => (point, point),
+            SelectionUnit::Cell | SelectionUnit::Caret | SelectionUnit::CopyMode => (point, point),
             SelectionUnit::Line => (
                 SelectionPoint { column: 0, ..point },
                 SelectionPoint {

@@ -191,6 +191,7 @@ pub struct TerminalRenderData {
     pub cells: Vec<RenderCell>,
     pub cursor: Option<CursorRenderData>,
     pub cursor_color: Rgba,
+    pub copy_mode_border: bool,
     pub surface_background: Rgba,
     pub scrollbar: Option<ScrollbarRenderData>,
     pub scrollbar_hover: Option<crate::ScrollbarHit>,
@@ -295,17 +296,28 @@ impl TerminalRenderData {
                 });
             }
         }
-        let cursor = (state.viewport_offset() == 0
-            && state.terminal_modes().cursor_visibility() == CursorVisibility::Visible)
-            .then(|| {
-                let cursor = state.cursor();
-                CursorRenderData {
-                    row: cursor.row(),
-                    column: cursor.column(),
-                    shape: state.cursor_style().shape,
-                    blinking: state.cursor_style().blinking,
-                }
-            });
+        let cursor = if state.copy_mode_active() {
+            state
+                .copy_mode_cursor()
+                .map(|(row, column)| CursorRenderData {
+                    row,
+                    column,
+                    shape: terminal_core::CursorShape::Block,
+                    blinking: false,
+                })
+        } else {
+            (state.viewport_offset() == 0
+                && state.terminal_modes().cursor_visibility() == CursorVisibility::Visible)
+                .then(|| {
+                    let cursor = state.cursor();
+                    CursorRenderData {
+                        row: cursor.row(),
+                        column: cursor.column(),
+                        shape: state.cursor_style().shape,
+                        blinking: state.cursor_style().blinking,
+                    }
+                })
+        };
         let scrollbar = (state.active_screen() == ScreenKind::Primary
             && state.scrollback_len() > 0)
             .then(|| ScrollbarRenderData {
@@ -319,6 +331,7 @@ impl TerminalRenderData {
             cells,
             cursor,
             cursor_color: theme.cursor,
+            copy_mode_border: state.copy_mode_active(),
             surface_background,
             scrollbar,
             scrollbar_hover: None,
@@ -954,6 +967,42 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!['o', 'l']
         );
+    }
+
+    #[test]
+    fn copy_mode_projects_a_steady_cursor_and_visual_selection_in_history() {
+        use terminal_core::{CopyModeMotion, CursorShape};
+
+        let mut state = TerminalState::new(TerminalDimensions::new(8, 2).unwrap());
+        TerminalParser::new()
+            .advance(&mut state, b"old\r\nnext\r\nlive")
+            .unwrap();
+        state.set_cursor_visibility(CursorVisibility::Hidden);
+        assert!(state.page_up());
+        assert!(state.enter_copy_mode());
+        assert!(state.toggle_copy_mode_selection());
+        assert!(state.move_copy_mode(CopyModeMotion::Right));
+
+        let data = TerminalRenderData::from_terminal(&state);
+        assert_eq!(
+            data.cursor,
+            Some(CursorRenderData {
+                row: 0,
+                column: 1,
+                shape: CursorShape::Block,
+                blinking: false,
+            })
+        );
+        assert!(data.copy_mode_border);
+        assert_ne!(data.cells[0].background, data.cells[2].background);
+        assert_eq!(state.selected_text().as_deref(), Some("ol"));
+
+        assert!(state.exit_copy_mode());
+        let data = TerminalRenderData::from_terminal(&state);
+        assert_eq!(data.cursor, None);
+        assert!(!data.copy_mode_border);
+        assert_eq!(data.cells[0].character, 'n');
+        assert_eq!(data.cells[0].background, data.cells[2].background);
     }
 
     #[test]

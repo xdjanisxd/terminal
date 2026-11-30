@@ -134,6 +134,7 @@ These are the bindings in `terminal-config` on this branch. Commands without a d
 | `Ctrl+-` | `decrease_font_size` | Decrease font size. |
 | `Ctrl+0` | `reset_font_size` | Reset to the configured size. |
 | `Ctrl+Shift+U` | `open_url_hints` | Show keyboard hints beside visible HTTP/HTTPS URLs. |
+| `Ctrl+Shift+X` | `toggle_copy_mode` | Navigate and copy terminal output with the keyboard. |
 | `Ctrl+Shift+P` | `open_palette` | Open the command palette. |
 | `Ctrl+Shift+Space` | `open_tab_picker` | Open the searchable tab picker. |
 | `Ctrl+Shift+T` | `new_tab` | Open a new tab. |
@@ -157,6 +158,15 @@ These are the bindings in `terminal-config` on this branch. Commands without a d
 | `Ctrl+Shift+W` | `close_pane` | Close the focused pane. |
 
 `Ctrl+F` opens scrollback search through the app's input handling; it is not a configurable default binding. Search matches text across soft-wrapped rows, but not across line breaks.
+
+Open **Copy Mode** with `Ctrl+Shift+X` or from the command palette. In the
+primary screen, use `h`/`j`/`k`/`l` or the arrow keys to move, `0` and `$` to
+go to the start or end of a screen row, and `w` to go to the next word.
+Use `d` and `u` to move one screen down or up. Press `v` to start or stop a
+visual selection. Press `y` or the configured Copy shortcut to copy the
+selection to the clipboard and continue navigating. `Esc` returns to live
+terminal input. An accent border marks the active mode, and **Copied** appears
+briefly after a successful copy.
 
 URL Hint Mode uses A S D F J K L, filters by prefix, opens immediately on a
 complete hint, supports Backspace, and cancels with Escape. Ctrl+left-click

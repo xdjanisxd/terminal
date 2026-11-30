@@ -913,28 +913,49 @@ impl DrawResources {
                 });
             }
         }
-        if pane_draw.focused_border && pane[2] > 1 && pane[3] > 1 {
-            let color = frame.ui.focus_border.0;
+        if (pane_draw.focused_border || data.copy_mode_border) && pane[2] > 1 && pane[3] > 1 {
+            let (color, thickness) = if data.copy_mode_border {
+                let mut color = frame.ui.accent.0;
+                color[3] *= 0.8;
+                (color, 3_u32.min(pane[2]).min(pane[3]))
+            } else {
+                (frame.ui.focus_border.0, 2)
+            };
             for rect in [
-                [pane[0] as f32, pane[1] as f32, pane[2] as f32, 2.0],
                 [
                     pane[0] as f32,
-                    (pane[1] + pane[3] - 2) as f32,
-                    pane[2] as f32,
-                    2.0,
-                ],
-                [pane[0] as f32, pane[1] as f32, 2.0, pane[3] as f32],
-                [
-                    (pane[0] + pane[2] - 2) as f32,
                     pane[1] as f32,
-                    2.0,
+                    pane[2] as f32,
+                    thickness as f32,
+                ],
+                [
+                    pane[0] as f32,
+                    (pane[1] + pane[3] - thickness) as f32,
+                    pane[2] as f32,
+                    thickness as f32,
+                ],
+                [
+                    pane[0] as f32,
+                    pane[1] as f32,
+                    thickness as f32,
+                    pane[3] as f32,
+                ],
+                [
+                    (pane[0] + pane[2] - thickness) as f32,
+                    pane[1] as f32,
+                    thickness as f32,
                     pane[3] as f32,
                 ],
             ] {
-                overlays.push(RectInstance {
+                let instance = RectInstance {
                     rect: to_clip_rect_from_pixels(rect, frame.surface_size),
                     color,
-                });
+                };
+                if data.copy_mode_border {
+                    self.rectangles.push(instance);
+                } else {
+                    overlays.push(instance);
+                }
             }
         }
         // Projection/theme channels are encoded sRGB. sRGB attachments encode

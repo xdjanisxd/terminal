@@ -47,5 +47,6 @@ pub use reply::{DefaultColorChannel, MAX_PENDING_REPLIES, TerminalReply, Termina
 pub use screens::ScreenKind;
 pub use scrollback::MAX_SCROLLBACK_ROWS;
 pub use scrolling::VerticalScrollingMargins;
+pub use selection::CopyModeMotion;
 pub use state::{CursorMovement, EraseDirection, EraseRegion, PrintError, TerminalState};
 pub use throughput::CoreThroughputStats;

@@ -151,10 +151,9 @@ impl ScreenState {
             false,
         ));
         let selection_index = points.len();
-        if selection
-            .as_ref()
-            .is_some_and(|selected| selected.reflow_points().iter().all(|p| p.row < origin))
-        {
+        if selection.as_ref().is_some_and(|selected| {
+            !selected.is_copy_mode() && selected.reflow_points().iter().all(|p| p.row < origin)
+        }) {
             *selection = None;
         }
         if let Some(selection) = selection.as_ref() {

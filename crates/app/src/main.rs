@@ -7,6 +7,9 @@
 
 mod branding;
 mod commands;
+#[cfg(test)]
+#[path = "tests/copy_mode.rs"]
+mod copy_mode_tests;
 mod cwd;
 mod keyboard;
 use cwd::local_cwd_from_osc7;
@@ -55,10 +58,11 @@ use std::time::{Duration, Instant};
 use terminal_config::{Command, Config, FontConfig, Rgb, ShellConfig, Theme};
 
 use terminal_core::{
-    CellColor, CursorKey, EditingKey, InputModes, MAX_COLUMNS, MAX_GRID_CELLS, MAX_ROWS,
-    MouseButton as TerminalMouseButton, MouseEvent, MouseModifiers, MouseTracking, Osc52Policy,
-    ScreenKind, TerminalDimensions, TerminalParser, TerminalState, UnderlineStyle, encode_focus,
-    encode_modified_cursor_key, encode_modified_editing_key, encode_mouse, encode_paste,
+    CellColor, CopyModeMotion, CursorKey, EditingKey, InputModes, MAX_COLUMNS, MAX_GRID_CELLS,
+    MAX_ROWS, MouseButton as TerminalMouseButton, MouseEvent, MouseModifiers, MouseTracking,
+    Osc52Policy, ScreenKind, TerminalDimensions, TerminalParser, TerminalState, UnderlineStyle,
+    encode_focus, encode_modified_cursor_key, encode_modified_editing_key, encode_mouse,
+    encode_paste,
 };
 use terminal_pty::{
     PortablePtyBackend, PtyOutput, PtySize, PtySpawnConfig, PtyWorker, PtyWorkerEvent,
@@ -148,6 +152,8 @@ struct Application {
     url_hints: Option<url_hints::Session>,
     url_click: Option<(url_hints::Occurrence, PhysicalPosition<f64>)>,
     hint_keys_held: HashSet<PhysicalKey>,
+    copy_mode_keys_held: HashSet<PhysicalKey>,
+    copy_confirmation_until: Option<Instant>,
     keyboard: keyboard::KeyboardState,
     tab_rename: Option<String>,
 }
@@ -773,6 +779,8 @@ impl Default for Application {
             url_hints: None,
             url_click: None,
             hint_keys_held: HashSet::new(),
+            copy_mode_keys_held: HashSet::new(),
+            copy_confirmation_until: None,
             keyboard: keyboard::KeyboardState::default(),
             tab_rename: None,
         }
@@ -1325,6 +1333,7 @@ impl Application {
         if current == next {
             return;
         }
+        self.exit_copy_mode();
         self.search = None;
         self.url_hints = None;
         self.url_click = None;
@@ -1477,7 +1486,20 @@ impl Application {
     fn dispatch_command(&mut self, command: Command) {
         self.url_hints = None;
         self.url_click = None;
+        if !matches!(command, Command::ToggleCopyMode | Command::Copy) {
+            self.exit_copy_mode();
+        }
         match command {
+            Command::ToggleCopyMode => {
+                if !self.exit_copy_mode() && self.terminal.active_screen() == ScreenKind::Primary {
+                    self.prepare_panel_input();
+                    self.search = None;
+                    self.selection_click = None;
+                    if self.terminal.enter_copy_mode() {
+                        self.invalidate_frame();
+                    }
+                }
+            }
             Command::OpenUrlHints => {
                 self.prepare_panel_input();
                 self.search = None;
@@ -1509,14 +1531,7 @@ impl Application {
                     ));
                 }
             }
-            Command::Copy => {
-                if let Some(text) = self.terminal.selected_text()
-                    && let Err(error) =
-                        terminal_platform::write_clipboard(&text, self.window.as_deref())
-                {
-                    eprintln!("could not copy selected text: {error}");
-                }
-            }
+            Command::Copy => self.copy_selection(terminal_platform::write_clipboard),
             Command::Paste => match terminal_platform::read_clipboard(2 * 1024 * 1024) {
                 Ok(text) => {
                     self.paste_text(&text);
@@ -1952,8 +1967,131 @@ impl Application {
                     *self.terminal.input_modes(),
                 );
             }
-            *command != Command::OpenUrlHints || url_hints::enabled(&self.terminal)
+            match command {
+                Command::OpenUrlHints => url_hints::enabled(&self.terminal),
+                Command::ToggleCopyMode => self.terminal.active_screen() == ScreenKind::Primary,
+                _ => true,
+            }
         })
+    }
+
+    fn exit_copy_mode(&mut self) -> bool {
+        self.copy_confirmation_until = None;
+        let changed = self.terminal.exit_copy_mode();
+        if changed {
+            self.invalidate_frame();
+        }
+        changed
+    }
+
+    fn copy_selection(&mut self, write: impl FnOnce(&str, Option<&Window>) -> std::io::Result<()>) {
+        let Some(text) = self.terminal.selected_text() else {
+            return;
+        };
+        let copy_mode = self.terminal.copy_mode_active();
+        if copy_mode && text.is_empty() {
+            return;
+        }
+        match write(&text, self.window.as_deref()) {
+            Ok(()) if copy_mode => {
+                self.terminal.toggle_copy_mode_selection();
+                self.copy_confirmation_until = Some(Instant::now() + Duration::from_millis(1200));
+                self.invalidate_frame();
+            }
+            Ok(()) => {}
+            Err(error) => eprintln!("could not copy selected text: {error}"),
+        }
+    }
+
+    fn tick_copy_confirmation(&mut self, now: Instant) -> Option<Instant> {
+        let deadline = self.copy_confirmation_until?;
+        if self.terminal.copy_mode_active() && now < deadline {
+            return Some(deadline);
+        }
+        self.copy_confirmation_until = None;
+        self.invalidate_frame();
+        None
+    }
+
+    fn hold_copy_mode_key(&mut self, physical: PhysicalKey) {
+        self.copy_mode_keys_held.insert(physical);
+        self.keyboard.discard_press(physical);
+    }
+
+    fn should_forward_key_release(&mut self, physical: PhysicalKey, synthetic: bool) -> bool {
+        // A focus transition can synthesize release/press for a still-held key.
+        !synthetic && !self.copy_mode_keys_held.remove(&physical)
+    }
+
+    fn route_copy_mode_key(
+        &mut self,
+        key: &Key,
+        physical: PhysicalKey,
+        repeat: bool,
+        synthetic: bool,
+    ) -> bool {
+        if synthetic {
+            return self.terminal.copy_mode_active()
+                || self.copy_mode_keys_held.contains(&physical);
+        }
+        if !self.terminal.copy_mode_active() {
+            if repeat {
+                return self.copy_mode_keys_held.contains(&physical);
+            }
+            self.copy_mode_keys_held.remove(&physical);
+            return false;
+        }
+        // Keys held by the terminal when copy mode began still receive their
+        // original release, but their repeats must not move the copy cursor.
+        if repeat && !self.copy_mode_keys_held.contains(&physical) {
+            return true;
+        }
+        if !repeat {
+            self.hold_copy_mode_key(physical);
+        }
+        let configured = configured_command(&self.config, physical, self.modifiers);
+        let changed = match (configured, key) {
+            (Some(command @ (Command::ToggleCopyMode | Command::Copy)), _) if !repeat => {
+                self.dispatch_command(command);
+                false
+            }
+            (Some(Command::ToggleCopyMode | Command::Copy), _) => false,
+            (_, Key::Named(NamedKey::Escape)) if !repeat => {
+                self.exit_copy_mode();
+                false
+            }
+            _ if let Some(motion) = copy_mode_motion(key, self.modifiers) => {
+                self.terminal.move_copy_mode(motion)
+            }
+            (_, Key::Character(value)) if self.modifiers.is_empty() && value == "v" => {
+                !repeat && self.terminal.toggle_copy_mode_selection()
+            }
+            (_, Key::Character(value)) if self.modifiers.is_empty() && value == "y" => {
+                if !repeat {
+                    self.dispatch_command(Command::Copy);
+                }
+                false
+            }
+            (
+                Some(
+                    Command::Paste
+                    | Command::SelectLeft
+                    | Command::SelectRight
+                    | Command::SelectWordLeft
+                    | Command::SelectWordRight,
+                ),
+                _,
+            ) => false,
+            (Some(command), _) if !repeat => {
+                self.dispatch_command(command);
+                false
+            }
+            _ => false,
+        };
+        if changed {
+            self.invalidate_frame();
+        }
+        true
     }
 
     fn is_search_shortcut(&self, physical: PhysicalKey) -> bool {
@@ -1981,7 +2119,7 @@ impl Application {
                 .inspect_err(|error| eprintln!("could not write local shell input: {error}"))
                 .is_ok()
         });
-        if queued && self.terminal.return_to_live_viewport() {
+        if queued && !self.terminal.copy_mode_active() && self.terminal.return_to_live_viewport() {
             self.invalidate_frame();
         }
         true
@@ -2022,10 +2160,13 @@ impl Application {
         repeat: bool,
     ) {
         if let Some(command) = configured_command(&self.config, physical, self.modifiers) {
-            if repeat && command == Command::OpenUrlHints {
+            if repeat && matches!(command, Command::OpenUrlHints | Command::ToggleCopyMode) {
                 return;
             }
             self.dispatch_command(command);
+            if self.terminal.copy_mode_active() {
+                self.hold_copy_mode_key(physical);
+            }
             self.invalidate_frame();
             return;
         }
@@ -2332,6 +2473,10 @@ impl Application {
             .flatten();
 
         let scrollback_input_enabled = self.scrollbar_input_enabled();
+        let show_copy_confirmation = self.terminal.copy_mode_active()
+            && self
+                .copy_confirmation_until
+                .is_some_and(|deadline| Instant::now() < deadline);
 
         let title_bar = self.custom_title_bar();
         let size = self
@@ -2386,7 +2531,7 @@ impl Application {
             .collect();
         drop(ui_stage);
         renderer.set_cursor_blink_visible(self.cursor_blink.visible);
-        let outcome = renderer.redraw_panes(&panes, overlay.as_ref());
+        let outcome = renderer.redraw_panes(&panes, overlay.as_ref(), show_copy_confirmation);
         if matches!(
             outcome,
             RedrawOutcome::Presented | RedrawOutcome::PresentedSuboptimal
@@ -2814,7 +2959,7 @@ impl Application {
                 let replies = parse_terminal_output(&mut self.parser, &mut self.terminal, &bytes);
                 let published = self.parser.output_version() != previous_output_version;
                 if published {
-                    self.terminal.clear_selection();
+                    reconcile_terminal_selection(&mut self.terminal);
                 }
                 self.finish_active_pty_output(&bytes, previous_title_version, replies);
                 emit_diagnostic(format_args!(
@@ -2971,6 +3116,9 @@ impl Application {
     }
 
     fn send_mouse_event(&mut self, event: MouseEvent) {
+        if self.terminal.copy_mode_active() {
+            return;
+        }
         let Some((column, row)) = self.pointer_position.and_then(|position| {
             let metrics = self.renderer.as_ref()?.cell_metrics();
             terminal_cell_at(
@@ -3177,7 +3325,9 @@ impl ApplicationHandler<PtyWake> for Application {
         self.tick_selection_edge(now);
         let now = Instant::now();
         let activity_deadline = self.tick_tab_activity(now);
+        let copy_confirmation_deadline = self.tick_copy_confirmation(now);
         let cursor_blinks = self.window_focused
+            && !self.terminal.copy_mode_active()
             && self.terminal.cursor_style().blinking
             && self.terminal.terminal_modes().cursor_visibility()
                 == terminal_core::CursorVisibility::Visible
@@ -3193,6 +3343,7 @@ impl ApplicationHandler<PtyWake> for Application {
             .map(|edge| edge.deadline)
             .into_iter()
             .chain(activity_deadline)
+            .chain(copy_confirmation_deadline)
             .chain(self.cursor_blink.deadline)
             .chain(self.synchronized_update_deadline())
             .chain(
@@ -3289,6 +3440,7 @@ impl ApplicationHandler<PtyWake> for Application {
                     self.write_to_pty(bytes.to_vec());
                 }
                 if !focused {
+                    self.exit_copy_mode();
                     self.url_hints = None;
                     self.url_click = None;
                     self.hint_keys_held.clear();
@@ -3428,6 +3580,7 @@ impl ApplicationHandler<PtyWake> for Application {
                     return;
                 }
                 if state == ElementState::Pressed {
+                    self.exit_copy_mode();
                     self.focus_pane_at_pointer();
                 }
                 if button == MouseButton::Left && self.target_click_held {
@@ -3566,6 +3719,7 @@ impl ApplicationHandler<PtyWake> for Application {
                 if self.panel_open() || self.chrome_hit().is_some() || self.chrome.held {
                     return;
                 }
+                self.exit_copy_mode();
                 self.focus_pane_at_pointer();
                 if let Some(metrics) = self.renderer.as_ref().map(Renderer::cell_metrics) {
                     if self.terminal.input_modes().mouse_tracking() == MouseTracking::Off {
@@ -3614,7 +3768,7 @@ impl ApplicationHandler<PtyWake> for Application {
                 ..
             } if event.state == ElementState::Released => {
                 self.hint_keys_held.remove(&event.physical_key);
-                if !is_synthetic {
+                if self.should_forward_key_release(event.physical_key, is_synthetic) {
                     self.send_kitty_key(&event);
                 }
             }
@@ -3630,6 +3784,14 @@ impl ApplicationHandler<PtyWake> for Application {
                     "app event=keyboard logical={:?} physical={:?} text={:?}",
                     event.logical_key, event.physical_key, event.text
                 ));
+                if self.route_copy_mode_key(
+                    &event.logical_key,
+                    event.physical_key,
+                    event.repeat,
+                    is_synthetic,
+                ) {
+                    return;
+                }
                 if self.terminal.input_modes().keyboard_flags() != 0
                     && self.keyboard.begin_press(event.physical_key, event.repeat)
                 {
@@ -3663,10 +3825,18 @@ impl ApplicationHandler<PtyWake> for Application {
                     self.handle_search_key(&event.logical_key, event.text.as_deref());
                 } else if self.palette.is_some() {
                     self.handle_palette_key(&event.logical_key, event.text.as_deref());
+                    if self.terminal.copy_mode_active() {
+                        self.hold_copy_mode_key(event.physical_key);
+                    }
                 } else if self.tab_picker.is_some() {
                     self.handle_tab_picker_key(&event.logical_key, event.text.as_deref());
                 } else if let Some(command) = self.terminal_command(event.physical_key) {
-                    self.dispatch_command(command);
+                    if command != Command::ToggleCopyMode || !event.repeat {
+                        self.dispatch_command(command);
+                        if self.terminal.copy_mode_active() {
+                            self.hold_copy_mode_key(event.physical_key);
+                        }
+                    }
                 } else if self.is_search_shortcut(event.physical_key) {
                     self.url_hints = None;
                     self.search = Some(Search::default());
@@ -3866,7 +4036,7 @@ fn handle_background_pty_event(
             let replies = parse_terminal_output(&mut runtime.parser, &mut runtime.terminal, &bytes);
             let published = runtime.parser.output_version() != previous_output_version;
             if published {
-                runtime.terminal.clear_selection();
+                reconcile_terminal_selection(&mut runtime.terminal);
             }
             finish_background_pty_output(pane_id, runtime, &bytes, replies);
             published
@@ -4018,9 +4188,17 @@ fn expire_terminal_output(
     }
     let published = parser.output_version() != previous_output_version;
     if published {
-        terminal.clear_selection();
+        reconcile_terminal_selection(terminal);
     }
     published
+}
+
+fn reconcile_terminal_selection(terminal: &mut TerminalState) {
+    if terminal.copy_mode_active() {
+        terminal.reconcile_copy_mode();
+    } else {
+        terminal.clear_selection();
+    }
 }
 
 fn take_terminal_replies(terminal: &mut TerminalState) -> Vec<Vec<u8>> {
@@ -4047,6 +4225,36 @@ fn cursor_key_from_logical_key(key: &Key) -> Option<CursorKey> {
         Key::Named(NamedKey::ArrowDown) => Some(CursorKey::Down),
         Key::Named(NamedKey::ArrowRight) => Some(CursorKey::Right),
         Key::Named(NamedKey::ArrowLeft) => Some(CursorKey::Left),
+        _ => None,
+    }
+}
+
+fn copy_mode_motion(key: &Key, modifiers: ModifiersState) -> Option<CopyModeMotion> {
+    // The logical dollar sign may also be typed via AltGr.
+    if matches!(key, Key::Character(character) if character == "$") {
+        return Some(CopyModeMotion::RowEnd);
+    }
+    if !modifiers.is_empty() {
+        return None;
+    }
+    match key {
+        Key::Named(NamedKey::ArrowLeft) => Some(CopyModeMotion::Left),
+        Key::Named(NamedKey::ArrowDown) => Some(CopyModeMotion::Down),
+        Key::Named(NamedKey::ArrowUp) => Some(CopyModeMotion::Up),
+        Key::Named(NamedKey::ArrowRight) => Some(CopyModeMotion::Right),
+        Key::Named(NamedKey::PageDown) => Some(CopyModeMotion::PageDown),
+        Key::Named(NamedKey::PageUp) => Some(CopyModeMotion::PageUp),
+        Key::Character(character) => match character.as_str() {
+            "h" => Some(CopyModeMotion::Left),
+            "j" => Some(CopyModeMotion::Down),
+            "k" => Some(CopyModeMotion::Up),
+            "l" => Some(CopyModeMotion::Right),
+            "0" => Some(CopyModeMotion::RowStart),
+            "w" => Some(CopyModeMotion::NextWord),
+            "d" => Some(CopyModeMotion::PageDown),
+            "u" => Some(CopyModeMotion::PageUp),
+            _ => None,
+        },
         _ => None,
     }
 }

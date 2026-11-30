@@ -59,49 +59,83 @@ pub(crate) fn drawings(
                 rect[0] = pane[0] + (label.start as u32 * cells.width()).min(pane[2] - width);
             }
         }
-        let mut background = theme.ui.selected_background;
-        background.0[3] = opacity.max(0.94);
-        let data = TerminalRenderData {
-            rows: 1,
-            columns: label.text.len(),
-            cells: label
-                .text
-                .chars()
-                .enumerate()
-                .map(|(column, character)| RenderCell {
-                    row: 0,
-                    column,
-                    width: 1,
-                    character,
-                    text: RenderText::Combined(character.to_string()),
-                    foreground: theme.ui.selected_foreground,
-                    background,
-                    underline: false,
-                    bold: false,
-                    italic: false,
-                    concealed: false,
-                    strikethrough: false,
-                })
-                .collect(),
-            cursor: None,
-            cursor_color: theme.cursor,
-            surface_background: background,
-            scrollbar: None,
-            scrollbar_hover: None,
-            search_markers: Vec::new(),
-        };
-        result.push(PaletteDrawing {
-            data,
-            rect,
-            metrics,
-            text_offset: [padding as f32, 0.0],
-            rectangles: vec![
-                ([0.0, 0.0, width as f32, height as f32], background),
-                ([0.0, 0.0, width as f32, 1.0], theme.ui.accent),
-            ],
-        });
+        result.push(label_drawing(&label.text, rect, metrics, theme, opacity));
     }
     result
+}
+
+pub(crate) fn copy_confirmation(
+    pane: [u32; 4],
+    metrics: CellMetrics,
+    theme: &RenderTheme,
+) -> Option<PaletteDrawing> {
+    let text = "Copied";
+    let padding = (metrics.width() / 4).max(1);
+    let width = text.len() as u32 * metrics.width() + padding * 2;
+    let height = metrics.height();
+    let inset = metrics.width().max(4);
+    if pane[2] < width + inset * 2 || pane[3] < height + inset * 2 {
+        return None;
+    }
+    let rect = [
+        pane[0] + pane[2] - width - inset,
+        pane[1] + inset,
+        width,
+        height,
+    ];
+    Some(label_drawing(text, rect, metrics, theme, 1.0))
+}
+
+fn label_drawing(
+    text: &str,
+    rect: [u32; 4],
+    metrics: CellMetrics,
+    theme: &RenderTheme,
+    opacity: f32,
+) -> PaletteDrawing {
+    let padding = (metrics.width() / 4).max(1);
+    let [_, _, width, height] = rect;
+    let mut background = theme.ui.selected_background;
+    background.0[3] = opacity.max(0.94);
+    let data = TerminalRenderData {
+        rows: 1,
+        columns: text.len(),
+        cells: text
+            .chars()
+            .enumerate()
+            .map(|(column, character)| RenderCell {
+                row: 0,
+                column,
+                width: 1,
+                character,
+                text: RenderText::Combined(character.to_string()),
+                foreground: theme.ui.selected_foreground,
+                background,
+                underline: false,
+                bold: false,
+                italic: false,
+                concealed: false,
+                strikethrough: false,
+            })
+            .collect(),
+        cursor: None,
+        cursor_color: theme.cursor,
+        copy_mode_border: false,
+        surface_background: background,
+        scrollbar: None,
+        scrollbar_hover: None,
+        search_markers: Vec::new(),
+    };
+    PaletteDrawing {
+        data,
+        rect,
+        metrics,
+        text_offset: [padding as f32, 0.0],
+        rectangles: vec![
+            ([0.0, 0.0, width as f32, height as f32], background),
+            ([0.0, 0.0, width as f32, 1.0], theme.ui.accent),
+        ],
+    }
 }
 
 fn overlaps(a: [u32; 4], b: [u32; 4]) -> bool {

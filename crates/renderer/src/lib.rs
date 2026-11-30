@@ -398,7 +398,7 @@ impl Renderer {
 
     /// Acquires and presents an empty frame.
     pub fn redraw(&mut self) -> RedrawOutcome {
-        self.redraw_data(None)
+        self.redraw_data(None, false)
     }
 
     /// Converts terminal-core's resolved state and presents it without owning its semantics.
@@ -431,13 +431,17 @@ impl Renderer {
         ));
         let size = self.window.inner_size();
         self.hint_pane = Some([0, 0, size.width, size.height]);
-        self.redraw_data(Some(&[(data, [0, 0, size.width, size.height], false)]))
+        self.redraw_data(
+            Some(&[(data, [0, 0, size.width, size.height], false)]),
+            false,
+        )
     }
 
     pub fn redraw_panes(
         &mut self,
         panes: &[PaneRenderInput<'_>],
         overlay: Option<&TextOverlay>,
+        show_copy_confirmation: bool,
     ) -> RedrawOutcome {
         let projection_start = Instant::now();
         let projection_stage = startup_stage("initial-projection");
@@ -473,7 +477,7 @@ impl Renderer {
                 .sum::<usize>(),
             projection_start.elapsed().as_micros()
         ));
-        self.redraw_data(Some(&data))
+        self.redraw_data(Some(&data), show_copy_confirmation)
     }
 
     /// Linux composition policy; other platforms retain opaque rendering.
@@ -522,6 +526,7 @@ impl Renderer {
     fn redraw_data(
         &mut self,
         data: Option<&[(TerminalRenderData, [u32; 4], bool)]>,
+        show_copy_confirmation: bool,
     ) -> RedrawOutcome {
         let frame_id = DIAGNOSTIC_FRAME_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         emit_diagnostic(format_args!(
@@ -628,12 +633,12 @@ impl Renderer {
                             work.queue_submissions,
                         ));
                     }
-                    if !self.url_hints.is_empty()
+                    if (show_copy_confirmation || !self.url_hints.is_empty())
                         && let Some(rect) = self.hint_pane
                     {
                         let scale = self.window.scale_factor();
                         if let Ok(metrics) = self.font_system.cell_metrics(scale, 11.0) {
-                            for drawing in hints::drawings(
+                            let drawings = hints::drawings(
                                 &self.url_hints,
                                 rect,
                                 self.cell_metrics,
@@ -644,7 +649,11 @@ impl Renderer {
                                 } else {
                                     1.0
                                 },
-                            ) {
+                            );
+                            let confirmation = show_copy_confirmation
+                                .then(|| hints::copy_confirmation(rect, metrics, &self.theme))
+                                .flatten();
+                            for drawing in drawings.into_iter().chain(confirmation) {
                                 resources.draw_pane(
                                     &self.device,
                                     &self.queue,
@@ -1070,6 +1079,7 @@ fn project_panes_with_opacity(
             data.scrollbar_hover = pane.scrollbar_hover;
             if !pane.focused {
                 data.cursor = None;
+                data.copy_mode_border = false;
             }
             if pane.focused
                 && let Some(overlay) = overlay
