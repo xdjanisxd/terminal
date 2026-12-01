@@ -151,6 +151,36 @@ pub(crate) struct ShellSession {
     _integration: Option<linux::IntegrationFiles>,
 }
 
+impl ShellSession {
+    pub(crate) fn file_hint_requests(&self) -> Option<FileHintRequests> {
+        #[cfg(target_os = "linux")]
+        {
+            self._integration
+                .as_ref()
+                .map(linux::IntegrationFiles::file_hint_requests)
+        }
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::FileHintRequests;
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) enum FileHintRequests {}
+
+#[cfg(not(target_os = "linux"))]
+impl FileHintRequests {
+    pub(crate) fn create(&self, _: &Path, _: Option<u32>, _: Option<u32>) -> std::io::Result<()> {
+        match *self {}
+    }
+
+    pub(crate) fn cancel(&self) {
+        match *self {}
+    }
+}
+
 impl terminal_pty::PtySession for ShellSession {
     fn lifecycle(&self) -> terminal_pty::PtyLifecycle {
         self.session.lifecycle()
@@ -162,6 +192,13 @@ impl terminal_pty::PtySession for ShellSession {
     }
     fn write(&mut self, bytes: &[u8]) -> Result<(), terminal_pty::PtyError> {
         self.session.write(bytes)
+    }
+    #[cfg(target_os = "linux")]
+    fn write_when_child_foreground(&mut self, bytes: &[u8]) -> Result<(), terminal_pty::PtyError> {
+        if self._integration.is_none() {
+            return Err(terminal_pty::PtyError::ForegroundUnavailable);
+        }
+        self.session.write_when_child_foreground(bytes)
     }
     fn resize(&mut self, size: PtySize) -> Result<(), terminal_pty::PtyError> {
         self.session.resize(size)

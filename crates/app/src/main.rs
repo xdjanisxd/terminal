@@ -11,6 +11,10 @@ mod commands;
 #[path = "tests/copy_mode.rs"]
 mod copy_mode_tests;
 mod cwd;
+mod file_hints;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "tests/file_hints_native.rs"]
+mod file_hints_native_tests;
 mod keyboard;
 use cwd::local_cwd_from_osc7;
 #[cfg(test)]
@@ -97,6 +101,7 @@ struct Application {
     terminal: TerminalState,
     pty: Option<PtyWorker>,
     pending_startup_command: Option<String>,
+    file_hint_shell: FileHintShell,
     inherited_cwd: Option<PathBuf>,
     workspace: Workspace,
     active_runtime_pane: PaneId,
@@ -152,6 +157,7 @@ struct Application {
     window_focused: bool,
     search: Option<Search>,
     url_hints: Option<url_hints::Session>,
+    file_hints: Option<file_hints::Session>,
     url_click: Option<(url_hints::Occurrence, PhysicalPosition<f64>)>,
     hint_keys_held: HashSet<PhysicalKey>,
     copy_mode_keys_held: HashSet<PhysicalKey>,
@@ -301,12 +307,59 @@ impl CliOptions {
     }
 }
 
+struct FileHintShell {
+    requests: Option<shell::FileHintRequests>,
+    // A prompt following a submitted line can be reused. Input after that
+    // submission may be typeahead, so a later prompt alone cannot clear it.
+    awaiting_prompt: Option<u64>,
+    pending: Option<u64>,
+}
+
+impl Default for FileHintShell {
+    fn default() -> Self {
+        Self {
+            requests: None,
+            awaiting_prompt: Some(0),
+            pending: None,
+        }
+    }
+}
+
+impl FileHintShell {
+    fn cancel_request(&mut self) {
+        if self.pending.take().is_some()
+            && let Some(requests) = &self.requests
+        {
+            requests.cancel();
+        }
+    }
+
+    fn on_prompt(&mut self, version: u64) {
+        if self
+            .pending
+            .is_some_and(|submitted_at| version > submitted_at)
+        {
+            self.cancel_request();
+        }
+    }
+
+    fn record_input(&mut self, submitted: bool, prompt_version: u64) {
+        self.awaiting_prompt = submitted.then_some(prompt_version);
+    }
+
+    fn ready(&self, prompt_version: u64) -> bool {
+        self.awaiting_prompt
+            .is_some_and(|submitted_at| prompt_version > submitted_at)
+    }
+}
+
 /// App runtime for one workspace-owned pane and its associated session.
 struct PaneRuntime {
     parser: TerminalParser,
     terminal: TerminalState,
     pty: Option<PtyWorker>,
     pending_startup_command: Option<String>,
+    file_hint_shell: FileHintShell,
     inherited_cwd: Option<PathBuf>,
 }
 
@@ -319,6 +372,7 @@ impl PaneRuntime {
             terminal,
             pty: None,
             pending_startup_command: None,
+            file_hint_shell: FileHintShell::default(),
             inherited_cwd: None,
         }
     }
@@ -732,6 +786,7 @@ impl Default for Application {
             terminal,
             pty: None,
             pending_startup_command: None,
+            file_hint_shell: FileHintShell::default(),
             inherited_cwd: None,
             workspace,
             active_runtime_pane,
@@ -787,6 +842,7 @@ impl Default for Application {
             window_focused: true,
             search: None,
             url_hints: None,
+            file_hints: None,
             url_click: None,
             hint_keys_held: HashSet::new(),
             copy_mode_keys_held: HashSet::new(),
@@ -998,6 +1054,7 @@ impl Application {
                 self.exited_panes.clear();
                 self.pty.take();
                 self.pending_startup_command = None;
+                self.file_hint_shell = FileHintShell::default();
                 self.inherited_cwd = None;
                 self.inactive_panes.clear();
                 let dimensions = self.terminal.dimensions();
@@ -1166,6 +1223,7 @@ impl Application {
         let workspace = Workspace::from_definition(definition).expect("validated workspace config");
         self.exited_panes.clear();
         self.pending_startup_command = None;
+        self.file_hint_shell = FileHintShell::default();
         self.inherited_cwd = None;
         let active = workspace.active_pane();
         let dimensions = self.terminal.dimensions();
@@ -1350,6 +1408,7 @@ impl Application {
         self.exit_copy_mode();
         self.search = None;
         self.url_hints = None;
+        self.file_hints = None;
         self.url_click = None;
         let next_runtime = self
             .inactive_panes
@@ -1362,6 +1421,10 @@ impl Application {
             pending_startup_command: std::mem::replace(
                 &mut self.pending_startup_command,
                 next_runtime.pending_startup_command,
+            ),
+            file_hint_shell: std::mem::replace(
+                &mut self.file_hint_shell,
+                next_runtime.file_hint_shell,
             ),
             inherited_cwd: std::mem::replace(&mut self.inherited_cwd, next_runtime.inherited_cwd),
         };
@@ -1488,6 +1551,7 @@ impl Application {
             if self.workspace.panes().len() == 1 {
                 self.session_exit_requested = true;
                 self.pending_startup_command = None;
+                self.file_hint_shell = FileHintShell::default();
                 self.inherited_cwd = None;
                 self.pty.take();
                 emit_diagnostic(format_args!("app event=last-shell-exited"));
@@ -1499,6 +1563,7 @@ impl Application {
 
     fn dispatch_command(&mut self, command: Command) {
         self.url_hints = None;
+        self.file_hints = None;
         self.url_click = None;
         if !matches!(command, Command::ToggleCopyMode | Command::Copy) {
             self.exit_copy_mode();
@@ -1520,6 +1585,7 @@ impl Application {
                 self.url_hints = url_hints::Session::new(&self.terminal);
                 self.invalidate_frame();
             }
+            Command::OpenFileHints => self.start_file_hints(),
             Command::SelectLeft
             | Command::SelectRight
             | Command::SelectWordLeft
@@ -2024,6 +2090,7 @@ impl Application {
 
     fn prepare_panel_input(&mut self) {
         self.url_hints = None;
+        self.file_hints = None;
         self.url_click = None;
         if let Some(button) = self.pressed_mouse_button.take() {
             self.send_mouse_event(MouseEvent::Release(button));
@@ -2045,10 +2112,85 @@ impl Application {
             self.url_hints = None;
             self.invalidate_frame();
         }
+        if self
+            .file_hints
+            .as_ref()
+            .is_some_and(|session| !session.valid(&self.terminal))
+        {
+            self.file_hints = None;
+            self.invalidate_frame();
+        }
+    }
+
+    fn start_file_hints(&mut self) {
+        self.prepare_panel_input();
+        self.search = None;
+        let cwd = self
+            .terminal
+            .working_directory_uri()
+            .and_then(local_cwd_from_osc7);
+        if self.file_hint_shell.requests.is_none() {
+            self.workspace_notice =
+                Some("File hints require an integrated Bash or Zsh session".into());
+        } else if !self
+            .file_hint_shell
+            .ready(self.terminal.shell_prompt_version())
+            || !url_hints::enabled(&self.terminal)
+        {
+            self.workspace_notice = Some("File hints require an empty shell prompt".into());
+        } else {
+            self.file_hints = file_hints::Session::new(&self.terminal, cwd.as_deref());
+            if self.file_hints.is_none() {
+                self.workspace_notice = Some(if cwd.is_none() {
+                    "No files found. The panel's local directory is unknown".into()
+                } else {
+                    "No existing files found in the visible output".into()
+                });
+            }
+        }
+        self.invalidate_frame();
+    }
+
+    fn open_file_hint(&mut self, target: file_hints::Target) {
+        self.file_hints = None;
+        let version = self.terminal.shell_prompt_version();
+        let result = (|| {
+            let (Some(requests), Some(pty)) = (&self.file_hint_shell.requests, self.pty.as_ref())
+            else {
+                return Err("File hints require an integrated Bash or Zsh session".to_owned());
+            };
+            if !self.file_hint_shell.ready(version) {
+                return Err("File hints require an empty shell prompt".to_owned());
+            }
+            if !target.path.is_file() {
+                return Err(format!(
+                    "File is no longer available: {}",
+                    target.path.display()
+                ));
+            }
+            requests
+                .create(&target.path, target.line, target.column)
+                .map_err(|error| format!("Could not prepare file hint: {error}"))?;
+            // Submit an empty line so the shell consumes the request from
+            // its prompt hook without echoing anything or adding history.
+            if let Err(error) = pty.write_when_child_foreground(vec![b'\r']) {
+                requests.cancel();
+                return Err(format!("Could not open file: {error}"));
+            }
+            self.file_hint_shell.pending = Some(version);
+            self.file_hint_shell.record_input(true, version);
+            self.terminal.return_to_live_viewport();
+            Ok(())
+        })();
+        if let Err(message) = result {
+            self.workspace_notice = Some(message);
+        }
+        self.invalidate_frame();
     }
 
     fn open_hint_url(&mut self, url: &str) {
         self.url_hints = None;
+        self.file_hints = None;
         self.url_click = None;
         if let Err(error) = url_hints::open_with(url, terminal_platform::open_url) {
             self.workspace_notice = Some(format!("Could not open URL: {error}"));
@@ -2071,7 +2213,9 @@ impl Application {
                 );
             }
             match command {
-                Command::OpenUrlHints => url_hints::enabled(&self.terminal),
+                Command::OpenUrlHints | Command::OpenFileHints => {
+                    url_hints::enabled(&self.terminal)
+                }
                 Command::ToggleCopyMode => self.terminal.active_screen() == ScreenKind::Primary,
                 _ => true,
             }
@@ -2222,8 +2366,14 @@ impl Application {
                 .inspect_err(|error| eprintln!("could not write local shell input: {error}"))
                 .is_ok()
         });
-        if queued && !self.terminal.copy_mode_active() && self.terminal.return_to_live_viewport() {
-            self.invalidate_frame();
+        if queued {
+            if self.terminal.active_screen() == ScreenKind::Primary {
+                self.file_hint_shell
+                    .record_input(false, self.terminal.shell_prompt_version());
+            }
+            if !self.terminal.copy_mode_active() && self.terminal.return_to_live_viewport() {
+                self.invalidate_frame();
+            }
         }
         true
     }
@@ -2235,7 +2385,7 @@ impl Application {
         text: Option<&str>,
         repeat: bool,
     ) -> bool {
-        let active = self.url_hints.is_some();
+        let active = self.url_hints.is_some() || self.file_hints.is_some();
         let configured = configured_command(&self.config, physical, self.modifiers);
         if repeat && self.hint_keys_held.contains(&physical) && (!active || configured.is_none()) {
             return true;
@@ -2263,7 +2413,12 @@ impl Application {
         repeat: bool,
     ) {
         if let Some(command) = configured_command(&self.config, physical, self.modifiers) {
-            if repeat && matches!(command, Command::OpenUrlHints | Command::ToggleCopyMode) {
+            if repeat
+                && matches!(
+                    command,
+                    Command::OpenUrlHints | Command::OpenFileHints | Command::ToggleCopyMode
+                )
+            {
                 return;
             }
             self.dispatch_command(command);
@@ -2276,15 +2431,19 @@ impl Application {
         if repeat {
             return;
         }
-        let Some(mut session) = self.url_hints.take() else {
-            return;
-        };
         match key {
             Key::Named(NamedKey::Escape) => {
-                self.invalidate_frame();
-                return;
+                self.url_hints = None;
+                self.file_hints = None;
             }
-            Key::Named(NamedKey::Backspace) => session.backspace(),
+            Key::Named(NamedKey::Backspace) => {
+                if let Some(session) = &mut self.url_hints {
+                    session.backspace();
+                }
+                if let Some(session) = &mut self.file_hints {
+                    session.backspace();
+                }
+            }
             _ if !self.modifiers.intersects(
                 ModifiersState::CONTROL | ModifiersState::ALT | ModifiersState::SUPER,
             ) =>
@@ -2293,14 +2452,25 @@ impl Application {
                     Key::Character(c) => Some(c.as_str()),
                     _ => text,
                 };
-                if let Some(url) = input.and_then(|input| session.push(input)) {
-                    self.open_hint_url(&url);
-                    return;
+                if let Some(input) = input {
+                    if let Some(url) = self
+                        .url_hints
+                        .as_mut()
+                        .and_then(|session| session.push(input))
+                    {
+                        self.open_hint_url(&url);
+                    }
+                    if let Some(target) = self
+                        .file_hints
+                        .as_mut()
+                        .and_then(|session| session.push(input))
+                    {
+                        self.open_file_hint(target);
+                    }
                 }
             }
             _ => {}
         }
-        self.url_hints = Some(session);
         self.invalidate_frame();
     }
 
@@ -2598,22 +2768,22 @@ impl Application {
         renderer.set_palette(palette);
         renderer.set_url_hints(
             self.url_hints
-                .as_ref()
-                .map(|session| {
-                    session
-                        .visible()
-                        .map(|(candidate, hint)| {
-                            let first = candidate.spans[0];
-                            terminal_renderer::HintLabel {
-                                row: first.row,
-                                start: first.start,
-                                end: url_hints::label_end(&self.terminal, first),
-                                text: hint.into(),
-                            }
-                        })
-                        .collect()
+                .iter()
+                .flat_map(|session| session.visible())
+                .map(|(candidate, hint)| (candidate.spans[0], hint))
+                .chain(
+                    self.file_hints
+                        .iter()
+                        .flat_map(|session| session.visible())
+                        .map(|(candidate, hint)| (candidate.spans[0], hint)),
+                )
+                .map(|(first, hint)| terminal_renderer::HintLabel {
+                    row: first.row,
+                    start: first.start,
+                    end: url_hints::label_end(&self.terminal, first),
+                    text: hint.into(),
                 })
-                .unwrap_or_default(),
+                .collect(),
         );
         let panes: Vec<_> = self
             .workspace
@@ -2786,6 +2956,7 @@ impl Application {
             if pane_id == self.active_runtime_pane {
                 if self.terminal.dimensions() != dimensions {
                     self.url_hints = None;
+                    self.file_hints = None;
                     self.url_click = None;
                     let started = std::time::Instant::now();
                     self.resize_active_terminal(dimensions);
@@ -2877,7 +3048,13 @@ impl Application {
                 self.active_runtime_pane,
                 configuration,
             ) {
-                Ok(worker) => Some(worker),
+                Ok((worker, requests)) => {
+                    self.file_hint_shell = FileHintShell {
+                        requests,
+                        ..FileHintShell::default()
+                    };
+                    Some(worker)
+                }
                 Err(error) => {
                     eprintln!("{error}");
                     self.workspace_notice = Some(error);
@@ -2914,7 +3091,13 @@ impl Application {
                     startup,
                     self.config.shell.as_ref(),
                 ) {
-                    Ok(worker) => Some(worker),
+                    Ok((worker, requests)) => {
+                        runtime.file_hint_shell = FileHintShell {
+                            requests,
+                            ..FileHintShell::default()
+                        };
+                        Some(worker)
+                    }
                     Err(error) => {
                         eprintln!("{error}");
                         self.workspace_notice = Some(error);
@@ -3067,6 +3250,7 @@ impl Application {
                 let replies = parse_terminal_output(&mut self.parser, &mut self.terminal, &bytes);
                 let published = self.parser.output_version() != previous_output_version;
                 if published {
+                    self.file_hints = None;
                     reconcile_terminal_selection(&mut self.terminal);
                 }
                 self.finish_active_pty_output(&bytes, previous_title_version, replies);
@@ -3109,6 +3293,18 @@ impl Application {
                 false
             }
             PtyWorkerEvent::Error(error) => {
+                use terminal_pty::{PtyError, PtyWorkerError};
+                if self.file_hint_shell.pending.is_some() {
+                    let message = match &error {
+                        PtyWorkerError::Pty(
+                            PtyError::ForegroundUnavailable | PtyError::ChildNotForeground,
+                        ) => "File hints require the shell in the foreground".into(),
+                        _ => format!("Could not open file: {error}"),
+                    };
+                    self.file_hint_shell.cancel_request();
+                    self.workspace_notice = Some(message);
+                    self.invalidate_frame();
+                }
                 eprintln!("local shell worker error: {error}");
                 false
             }
@@ -3122,11 +3318,15 @@ impl Application {
         replies: Vec<Vec<u8>>,
     ) {
         startup::output(self.active_runtime_pane, bytes, &self.terminal);
+        self.file_hint_shell
+            .on_prompt(self.terminal.shell_prompt_version());
         if issue_startup_command_if_ready(
             &mut self.pending_startup_command,
             &self.terminal,
             self.pty.as_ref(),
         ) {
+            self.file_hint_shell
+                .record_input(true, self.terminal.shell_prompt_version());
             startup::milestone(self.active_runtime_pane, "startup-command-dispatched");
         }
         if self.terminal.shell_title_version() != previous_title_version {
@@ -3181,6 +3381,7 @@ impl Application {
         let previous_title_version = self.terminal.shell_title_version();
         let mut visible_output = expire_terminal_output(&mut self.parser, &mut self.terminal, now);
         if visible_output {
+            self.file_hints = None;
             let replies = take_terminal_replies(&mut self.terminal);
             self.finish_active_pty_output(&[], previous_title_version, replies);
         }
@@ -3210,9 +3411,14 @@ impl Application {
     }
 
     fn write_terminal_input(&mut self, bytes: Vec<u8>) -> bool {
+        let submitted = matches!(bytes.as_slice(), [b'\r'] | [3]);
         let (queued, viewport_changed) = queue_terminal_input(&mut self.terminal, bytes, |bytes| {
             queue_pty_write(self.pty.as_ref(), bytes)
         });
+        if queued && self.terminal.active_screen() == ScreenKind::Primary {
+            self.file_hint_shell
+                .record_input(submitted, self.terminal.shell_prompt_version());
+        }
         if viewport_changed {
             self.invalidate_frame();
         }
@@ -3319,6 +3525,7 @@ impl Application {
 
     fn scroll_to_offset(&mut self, offset: usize) {
         self.url_hints = None;
+        self.file_hints = None;
         self.url_click = None;
         let current = self.terminal.viewport_offset();
         let delta = (offset as i64 - current as i64).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
@@ -3552,6 +3759,7 @@ impl ApplicationHandler<PtyWake> for Application {
                 if !focused {
                     self.exit_copy_mode();
                     self.url_hints = None;
+                    self.file_hints = None;
                     self.url_click = None;
                     self.hint_keys_held.clear();
                     self.keyboard.clear();
@@ -3751,6 +3959,7 @@ impl ApplicationHandler<PtyWake> for Application {
                     && let Some(position) = self.pointer_position
                 {
                     self.url_hints = None;
+                    self.file_hints = None;
                     self.url_click = Some((candidate, position));
                     self.invalidate_frame();
                 }
@@ -3833,6 +4042,7 @@ impl ApplicationHandler<PtyWake> for Application {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 self.url_hints = None;
+                self.file_hints = None;
                 self.url_click = None;
                 self.invalidate_frame();
                 if self.panel_open() || self.chrome_hit().is_some() || self.chrome.held {
@@ -3970,7 +4180,9 @@ impl ApplicationHandler<PtyWake> for Application {
                 } else if self.tab_picker.is_some() {
                     self.handle_tab_picker_key(&event.logical_key, event.text.as_deref());
                 } else if let Some(command) = self.terminal_command(event.physical_key) {
-                    if command != Command::ToggleCopyMode || !event.repeat {
+                    if !event.repeat
+                        || !matches!(command, Command::ToggleCopyMode | Command::OpenFileHints)
+                    {
                         self.dispatch_command(command);
                         if self.terminal.copy_mode_active() {
                             self.hold_copy_mode_key(event.physical_key);
@@ -3978,6 +4190,7 @@ impl ApplicationHandler<PtyWake> for Application {
                     }
                 } else if self.is_search_shortcut(event.physical_key) {
                     self.url_hints = None;
+                    self.file_hints = None;
                     self.search = Some(Search::default());
                     self.invalidate_frame();
                 } else if self.send_kitty_key(&event) {
@@ -4093,6 +4306,7 @@ impl Application {
         self.session_exit_requested = true;
         self.exited_panes.clear();
         self.pending_startup_command = None;
+        self.file_hint_shell = FileHintShell::default();
         self.inherited_cwd = None;
         self.pty.take();
         self.inactive_panes.clear();
@@ -4115,7 +4329,7 @@ fn spawn_local_shell(
     root: Option<PathBuf>,
     startup: SessionDefinition,
     shell: Option<&ShellConfig>,
-) -> Result<PtyWorker, String> {
+) -> Result<(PtyWorker, Option<shell::FileHintRequests>), String> {
     let configuration =
         spawn_config_for_session(pty_size_for_terminal(dimensions), root, startup, shell);
     spawn_configured_session(proxy, wake_pending, pane_id, configuration)
@@ -4126,7 +4340,7 @@ fn spawn_configured_session(
     wake_pending: Arc<AtomicBool>,
     pane_id: PaneId,
     configuration: PtySpawnConfig,
-) -> Result<PtyWorker, String> {
+) -> Result<(PtyWorker, Option<shell::FileHintRequests>), String> {
     let observer = startup::observer(pane_id);
     startup::milestone(pane_id, "session-preparation-begin");
     emit_diagnostic(format_args!("app event=pty-backend-start"));
@@ -4145,6 +4359,7 @@ fn spawn_configured_session(
     startup_milestone("pty-spawned");
     emit_diagnostic(format_args!("app event=pty-session-spawn-complete"));
     emit_diagnostic(format_args!("app event=pty-worker-start"));
+    let file_hint_requests = session.file_hint_requests();
     match PtyWorker::start_with_notifier(session, move || {
         if !wake_pending.swap(true, Ordering::AcqRel)
             && proxy.send_event(PtyWake::OutputAvailable).is_err()
@@ -4155,7 +4370,7 @@ fn spawn_configured_session(
         Ok(worker) => {
             startup::milestone(pane_id, "pty-worker-ready");
             emit_diagnostic(format_args!("app event=pty-worker-start-complete"));
-            Ok(worker)
+            Ok((worker, file_hint_requests))
         }
         Err(error) => {
             startup::milestone(pane_id, "pty-worker-failed");
@@ -4182,6 +4397,7 @@ fn handle_background_pty_event(
         }
         PtyWorkerEvent::Output(PtyOutput::Eof | PtyOutput::Exited(_)) => false,
         PtyWorkerEvent::Error(error) => {
+            runtime.file_hint_shell.cancel_request();
             eprintln!("background shell worker error: {error}");
             false
         }
@@ -4195,11 +4411,17 @@ fn finish_background_pty_output(
     replies: Vec<Vec<u8>>,
 ) {
     startup::output(pane_id, bytes, &runtime.terminal);
+    runtime
+        .file_hint_shell
+        .on_prompt(runtime.terminal.shell_prompt_version());
     if issue_startup_command_if_ready(
         &mut runtime.pending_startup_command,
         &runtime.terminal,
         runtime.pty.as_ref(),
     ) {
+        runtime
+            .file_hint_shell
+            .record_input(true, runtime.terminal.shell_prompt_version());
         startup::milestone(pane_id, "startup-command-dispatched");
     }
     // OSC 52 is denied by the parser for every pane.
@@ -6837,6 +7059,7 @@ mod tests {
             let mut passed = false;
             let mut process_state = "no exit observed".to_owned();
             let mut marker_observed = false;
+            #[cfg(windows)]
             let mut cwd_reported = false;
             while Instant::now() < deadline {
                 match worker.recv_timeout(Duration::from_millis(100)) {

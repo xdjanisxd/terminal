@@ -9,6 +9,47 @@ use std::{
 use terminal_pty::PtySpawnConfig;
 
 pub(super) struct IntegrationFiles(PathBuf);
+
+pub(crate) struct FileHintRequests {
+    directory: PathBuf,
+}
+
+impl FileHintRequests {
+    pub(crate) fn create(
+        &self,
+        path: &std::path::Path,
+        line: Option<u32>,
+        column: Option<u32>,
+    ) -> io::Result<()> {
+        use std::os::unix::ffi::OsStrExt;
+        let mut contents = path.as_os_str().as_bytes().to_vec();
+        if contents.contains(&b'\n') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "file path contains a newline",
+            ));
+        }
+        contents.push(b'\n');
+        if let Some(line) = line {
+            contents.extend_from_slice(line.to_string().as_bytes());
+        }
+        contents.push(b'\n');
+        if let Some(column) = column {
+            contents.extend_from_slice(column.to_string().as_bytes());
+        }
+        contents.push(b'\n');
+        // A prompt can arrive while the request is being written. Publish
+        // the complete record in one rename so the shell can read it once.
+        let staged = self.directory.join("file-hint.tmp");
+        fs::write(&staged, contents)?;
+        fs::rename(staged, self.directory.join("file-hint"))
+    }
+
+    pub(crate) fn cancel(&self) {
+        let _ = fs::remove_file(self.directory.join("file-hint"));
+    }
+}
+
 impl Drop for IntegrationFiles {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -32,6 +73,12 @@ impl IntegrationFiles {
     }
     fn write(&self, name: &str, text: &str) -> io::Result<()> {
         fs::write(self.0.join(name), text)
+    }
+
+    pub(super) fn file_hint_requests(&self) -> FileHintRequests {
+        FileHintRequests {
+            directory: self.0.clone(),
+        }
     }
 }
 
@@ -142,9 +189,14 @@ pub(super) fn prepare(
                     | "__TERMINAL_BASHRC"
                     | "__TERMINAL_ZDOTDIR"
                     | "__TERMINAL_INTEGRATION_DIR"
+                    | "__TERMINAL_FILE_HINT_DIR"
             )
         )
     });
+    env.push((
+        "__TERMINAL_FILE_HINT_DIR".into(),
+        files.0.as_os_str().to_owned(),
+    ));
     if let Some(root) = config.working_directory() {
         env.push(("__TERMINAL_ROOT".into(), root.as_os_str().to_owned()));
     }
@@ -237,6 +289,24 @@ mod tests {
                 .with_arguments(args.iter().map(OsString::from))
                 .with_environment([("KEEP".into(), "two words".into())]),
         )
+    }
+
+    #[test]
+    fn file_hint_requests_are_private_one_shot_files_with_position() {
+        let files = IntegrationFiles::new().unwrap();
+        let requests = files.file_hint_requests();
+        let path = PathBuf::from("src/a file.rs");
+        requests.create(&path, Some(42), Some(7)).unwrap();
+        assert_eq!(
+            fs::read_to_string(files.0.join("file-hint")).unwrap(),
+            "src/a file.rs\n42\n7\n"
+        );
+    }
+
+    #[test]
+    fn file_hint_helpers_are_installed_for_integrated_shells() {
+        assert!(include_str!("linux_bashrc.sh").contains("__terminal_open_file_hint"));
+        assert!(include_str!("linux_zsh_hook.zsh").contains("__terminal_open_file_hint"));
     }
 
     #[test]

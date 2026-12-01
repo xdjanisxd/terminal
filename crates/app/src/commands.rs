@@ -79,6 +79,11 @@ pub const COMMANDS: &[CommandInfo] = &[
         in_palette: true,
     },
     CommandInfo {
+        command: Command::OpenFileHints,
+        name: "Open File Hints",
+        in_palette: true,
+    },
+    CommandInfo {
         command: Command::OpenPalette,
         name: "Command Palette",
         in_palette: false,

@@ -157,6 +157,10 @@ command = "open_palette"
 key = "Ctrl+Shift+U"
 command = "open_url_hints"
 
+[[bindings]]
+key = "Ctrl+Shift+G"
+command = "open_file_hints"
+
 # Open the searchable tab picker.
 [[bindings]]
 key = "Ctrl+Shift+Space"

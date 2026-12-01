@@ -168,6 +168,8 @@ pub enum PtyError {
     SpawnFailed,
     ReadFailed,
     WriteFailed,
+    ForegroundUnavailable,
+    ChildNotForeground,
     ResizeFailed,
     TerminateFailed,
     NotRunning,
@@ -178,6 +180,8 @@ impl fmt::Display for PtyError {
             Self::SpawnFailed => "PTY spawn failed",
             Self::ReadFailed => "PTY output read failed",
             Self::WriteFailed => "PTY input write failed",
+            Self::ForegroundUnavailable => "PTY foreground process group is unavailable",
+            Self::ChildNotForeground => "PTY child does not own the foreground process group",
             Self::ResizeFailed => "PTY resize failed",
             Self::TerminateFailed => "PTY termination failed",
             Self::NotRunning => "PTY session is not running",
@@ -221,6 +225,13 @@ pub trait PtySession {
     fn take_output_reader(&mut self) -> Result<Box<dyn PtyOutputReader + Send>, PtyError>;
 
     fn write(&mut self, bytes: &[u8]) -> Result<(), PtyError>;
+
+    /// Writes only if the spawned child leads the current foreground process group.
+    /// Foreground ownership can change between the check and the write.
+    fn write_when_child_foreground(&mut self, _bytes: &[u8]) -> Result<(), PtyError> {
+        Err(PtyError::ForegroundUnavailable)
+    }
+
     fn resize(&mut self, size: PtySize) -> Result<(), PtyError>;
     fn terminate(&mut self) -> Result<(), PtyError>;
 }
@@ -419,6 +430,14 @@ mod term_tests {
 }
 
 impl PortablePtySession {
+    fn write_running(&mut self, bytes: &[u8]) -> Result<(), PtyError> {
+        self.writer
+            .as_mut()
+            .ok_or(PtyError::NotRunning)?
+            .write_all(bytes)
+            .map_err(|_| PtyError::WriteFailed)
+    }
+
     fn refresh_lifecycle(&self) -> PtyLifecycle {
         let mut lifecycle = self
             .lifecycle
@@ -468,11 +487,32 @@ impl PtySession for PortablePtySession {
         if !self.lifecycle().allows_operations() {
             return Err(PtyError::NotRunning);
         }
-        self.writer
-            .as_mut()
-            .ok_or(PtyError::NotRunning)?
-            .write_all(bytes)
-            .map_err(|_| PtyError::WriteFailed)
+        self.write_running(bytes)
+    }
+
+    #[cfg(unix)]
+    fn write_when_child_foreground(&mut self, bytes: &[u8]) -> Result<(), PtyError> {
+        if !self.lifecycle().allows_operations() {
+            return Err(PtyError::NotRunning);
+        }
+        let child_id = self
+            .child
+            .lock()
+            .expect("PTY child mutex is not poisoned")
+            .process_id()
+            .ok_or(PtyError::ForegroundUnavailable)?;
+        let foreground_group = self
+            .master
+            .lock()
+            .expect("PTY master mutex is not poisoned")
+            .as_ref()
+            .and_then(|master| master.process_group_leader())
+            .and_then(|group| u32::try_from(group).ok())
+            .ok_or(PtyError::ForegroundUnavailable)?;
+        if foreground_group != child_id {
+            return Err(PtyError::ChildNotForeground);
+        }
+        self.write_running(bytes)
     }
 
     fn resize(&mut self, size: PtySize) -> Result<(), PtyError> {
@@ -687,6 +727,7 @@ const LIFECYCLE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PtyCommand {
     Write(Vec<u8>),
+    WriteWhenChildForeground(Vec<u8>),
     /// Short keyboard input stays inline through the bounded queue.
     WriteInline {
         bytes: [u8; 64],
@@ -817,6 +858,12 @@ impl PtyWorker {
 
     pub fn write(&self, bytes: Vec<u8>) -> Result<(), PtyWorkerError> {
         self.send(PtyCommand::Write(bytes))
+    }
+
+    /// Checks foreground ownership on the worker in queue order before writing.
+    /// Rejected writes are reported through the worker's error events.
+    pub fn write_when_child_foreground(&self, bytes: Vec<u8>) -> Result<(), PtyWorkerError> {
+        self.send(PtyCommand::WriteWhenChildForeground(bytes))
     }
 
     /// Queue input without a heap allocation for ordinary keyboard events.
@@ -1057,6 +1104,9 @@ fn handle_command<S>(
                     eprintln!("terminal-pty event=write-submitted bytes={bytes:?}");
                 }
                 result
+            }
+            PtyCommand::WriteWhenChildForeground(bytes) => {
+                session.write_when_child_foreground(&bytes)
             }
             PtyCommand::WriteInline { bytes, len } => {
                 let bytes = &bytes[..usize::from(len).min(bytes.len())];
