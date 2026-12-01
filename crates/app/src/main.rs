@@ -974,7 +974,7 @@ impl Application {
                         name: item.name,
                     })
                     .collect();
-                self.saved_workspace_picker = Some((Palette::from_entries(entries), mode));
+                self.saved_workspace_picker = Some((Palette::from_entries(entries, 0), mode));
             }
             Err(error) => {
                 self.workspace_notice = Some(format!("Could not read saved workspaces: {error}"))
@@ -1595,7 +1595,10 @@ impl Application {
                         }
                     })
                     .collect();
-                self.tab_picker = Some(Palette::from_entries(entries));
+                self.tab_picker = Some(Palette::from_entries(
+                    entries,
+                    self.workspace.active_tab_index(),
+                ));
                 self.invalidate_frame();
             }
             Command::SaveCurrentWorkspace => {
@@ -8798,6 +8801,7 @@ mod tests {
         app.workspace
             .set_active_tab_custom_title(Some("User title".into()));
         app.dispatch_command(Command::NewTab);
+        app.dispatch_palette_action(PaletteAction::SwitchTab(1));
         app.dispatch_command(Command::OpenTabPicker);
         let names: Vec<_> = app
             .tab_picker
@@ -8808,12 +8812,15 @@ mod tests {
             .map(|entry| entry.name.as_str())
             .collect();
         assert_eq!(names, ["Shell title", "User title", "Terminal 3"]);
+        assert_eq!(app.tab_picker_panel().unwrap().selected, 1);
         app.handle_tab_picker_key(&Key::Character("j".into()), Some("j"));
-        assert_eq!(app.tab_picker.as_ref().unwrap().selected(), 1);
+        assert_eq!(app.tab_picker.as_ref().unwrap().selected(), 2);
         app.handle_tab_picker_key(&Key::Character("k".into()), Some("k"));
+        assert_eq!(app.tab_picker.as_ref().unwrap().selected(), 1);
+        app.handle_tab_picker_key(&Key::Named(NamedKey::ArrowUp), None);
         assert_eq!(app.tab_picker.as_ref().unwrap().selected(), 0);
         app.handle_tab_picker_key(&Key::Named(NamedKey::ArrowDown), None);
-        app.handle_tab_picker_key(&Key::Named(NamedKey::ArrowUp), None);
+        assert_eq!(app.tab_picker.as_ref().unwrap().selected(), 1);
         let before = app.terminal.screen().cell(0, 0).unwrap().character();
         app.handle_tab_picker_key(&Key::Character("User".into()), Some("User"));
         assert_eq!(app.tab_picker.as_ref().unwrap().matches().len(), 1);
