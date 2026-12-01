@@ -56,6 +56,72 @@ fn worker_forwards_raw_helper_output_and_independent_terminal_events() {
     worker.join().unwrap();
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn guarded_write_reaches_the_interactive_shell_and_rejects_its_foreground_job() {
+    fn wait_for_output(worker: &mut PtyWorker, marker: &[u8]) {
+        let deadline = Instant::now() + DEADLINE;
+        let mut output = Vec::new();
+        while !contains_subsequence(&output, marker) {
+            assert!(
+                Instant::now() < deadline,
+                "missing marker {marker:?} in PTY output {output:?}"
+            );
+            match worker.recv_timeout(Duration::from_millis(50)).unwrap() {
+                Some(PtyWorkerEvent::Output(PtyOutput::Bytes(bytes))) => output.extend(bytes),
+                None => {}
+                event => panic!("unexpected worker event: {event:?}"),
+            }
+        }
+    }
+
+    let configuration = PtySpawnConfig::new("/bin/bash".into(), PtySize::new(24, 80).unwrap())
+        .with_arguments(["--noprofile", "--norc", "-i"].map(OsString::from))
+        .with_environment([
+            ("PS1".into(), "GUARDED_WRITE_PROMPT> ".into()),
+            ("PROMPT_COMMAND".into(), "".into()),
+            ("INPUTRC".into(), "/dev/null".into()),
+            (
+                "TERMINAL_PTY_TEST_HELPER".into(),
+                env!("CARGO_BIN_EXE_pty_test_helper").into(),
+            ),
+        ]);
+    let session = PortablePtyBackend::new().spawn(configuration).unwrap();
+    let mut worker = PtyWorker::start(session).unwrap();
+    wait_for_output(&mut worker, b"GUARDED_WRITE_PROMPT> ");
+    worker
+        .write_when_child_foreground(b"\"$TERMINAL_PTY_TEST_HELPER\" wait\r".to_vec())
+        .unwrap();
+    wait_for_output(&mut worker, HELPER_MARKER);
+
+    worker
+        .write_when_child_foreground(b"blocked\r".to_vec())
+        .unwrap();
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "guarded write did not report an error"
+        );
+        match worker.recv_timeout(Duration::from_millis(50)).unwrap() {
+            Some(PtyWorkerEvent::Error(PtyWorkerError::Pty(PtyError::ChildNotForeground))) => break,
+            Some(PtyWorkerEvent::Output(PtyOutput::Bytes(bytes))) => {
+                assert!(bytes.iter().all(|byte| matches!(byte, b'\r' | b'\n')));
+            }
+            None => {}
+            event => panic!("unexpected worker event: {event:?}"),
+        }
+    }
+
+    worker.write_input(b"\x03").unwrap();
+    wait_for_output(&mut worker, b"GUARDED_WRITE_PROMPT> ");
+    worker
+        .write_when_child_foreground(b"printf 'PTY_GUARD_%s\\n' 'RESUMED'\r".to_vec())
+        .unwrap();
+    wait_for_output(&mut worker, b"PTY_GUARD_RESUMED");
+    worker.shutdown_and_join().unwrap();
+}
+
 struct TestState {
     lifecycle: PtyLifecycle,
     writes: Vec<Vec<u8>>,

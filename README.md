@@ -134,6 +134,7 @@ These are the bindings in `terminal-config` on this branch. Commands without a d
 | `Ctrl+-` | `decrease_font_size` | Decrease font size. |
 | `Ctrl+0` | `reset_font_size` | Reset to the configured size. |
 | `Ctrl+Shift+U` | `open_url_hints` | Show keyboard hints beside visible HTTP/HTTPS URLs. |
+| `Ctrl+Shift+G` | `open_file_hints` | Open a file from visible output in the current Linux Bash or Zsh pane. |
 | `Ctrl+Shift+X` | `toggle_copy_mode` | Navigate and copy terminal output with the keyboard. |
 | `Ctrl+Shift+P` | `open_palette` | Open the command palette. |
 | `Ctrl+Shift+Space` | `open_tab_picker` | Open the searchable tab picker with the active tab selected. |
@@ -173,6 +174,18 @@ complete hint, supports Backspace, and cancels with Escape. Ctrl+left-click
 opens visible URL text; dragging still selects. Both features stay inactive on
 alternate screens and while an application requests mouse reporting. See
 [URL Hint Mode](docs/URL_HINT_MODE.md) for detection and verification details.
+
+On Linux, press `Ctrl+Shift+G` or choose **Open File Hints** at an empty
+integrated Bash or Zsh prompt. Type a label to open a file from the visible
+output, or press `Esc` to cancel. This works with paths such as `src/main.rs`
+from `git status` and locations such as `src/main.rs:42:7` from compiler
+diagnostics. Relative paths use the pane's reported local working directory.
+
+The shell uses `VISUAL`, then `EDITOR`, then `nvim` to open the file in the
+same pane. Set either variable to your terminal editor, for example
+`export EDITOR=nvim`. Vim and Neovim receive the reported line and column when
+present. Closing the editor returns to the existing shell session.
+
 
 ## Saved Workspaces
 

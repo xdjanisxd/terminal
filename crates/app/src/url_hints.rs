@@ -83,6 +83,17 @@ pub fn detect(terminal: &TerminalState) -> Vec<Occurrence> {
         return Vec::new();
     }
     let mut found = Vec::new();
+    for_each_visible_line(terminal, |text, positions, clipped_start, clipped_end| {
+        parse_line(text, positions, clipped_start, clipped_end, &mut found);
+    });
+    found
+}
+
+/// Visible logical lines and their viewport-cell mapping, shared by terminal hints.
+pub(super) fn for_each_visible_line(
+    terminal: &TerminalState,
+    mut visit: impl FnMut(&str, &[Span], bool, bool),
+) {
     let mut text = String::new();
     // One source cell span per UTF-8 byte, including combining scalars.
     let mut positions = Vec::new();
@@ -122,19 +133,12 @@ pub fn detect(terminal: &TerminalState) -> Vec<Occurrence> {
             }
         }
         if wrap == 0 || row + 1 == terminal.dimensions().rows() || right_clipped {
-            parse_line(
-                &text,
-                &positions,
-                clipped_start,
-                wrap != 0 || right_clipped,
-                &mut found,
-            );
+            visit(&text, &positions, clipped_start, wrap != 0 || right_clipped);
             text.clear();
             positions.clear();
             clipped_start = right_clipped && wrap != 0;
         }
     }
-    found
 }
 
 fn parse_line(
@@ -267,23 +271,10 @@ impl Session {
             .map(|(c, h)| (c, h.as_str()))
     }
     pub fn push(&mut self, text: &str) -> Option<String> {
-        if text.chars().count() != 1 {
-            return None;
-        }
-        let character = text.chars().next()?.to_ascii_uppercase();
-        if !ALPHABET.contains(&(character as u32).try_into().ok()?) {
-            return None;
-        }
-        let next = format!("{}{character}", self.prefix);
-        if !self.hints.iter().any(|h| h.starts_with(&next)) {
-            return None;
-        }
-        self.prefix = next;
-        self.hints
-            .iter()
-            .position(|h| *h == self.prefix)
-            .map(|i| self.candidates[i].url.clone())
+        let index = push_label(&mut self.prefix, &self.hints, text)?;
+        Some(self.candidates[index].url.clone())
     }
+
     pub fn backspace(&mut self) {
         self.prefix.pop();
     }
@@ -292,6 +283,22 @@ impl Session {
             && self.dimensions == terminal.dimensions()
             && self.candidates == detect(terminal)
     }
+}
+
+pub(super) fn push_label(prefix: &mut String, hints: &[String], text: &str) -> Option<usize> {
+    let [character] = text.as_bytes() else {
+        return None;
+    };
+    let character = character.to_ascii_uppercase();
+    if !ALPHABET.contains(&character) {
+        return None;
+    }
+    prefix.push(char::from(character));
+    if !hints.iter().any(|hint| hint.starts_with(prefix.as_str())) {
+        prefix.pop();
+        return None;
+    }
+    hints.iter().position(|hint| hint == prefix)
 }
 
 pub fn at(terminal: &TerminalState, row: usize, column: usize) -> Option<Occurrence> {
