@@ -30,13 +30,13 @@ def workspace(kind, command=None):
         node = pane(command)
         for _ in range(2):
             node = f'{{ kind = "split", axis = "vertical", first_share = 500000, first = {node}, second = {pane(command)} }}'
-        return f'[workspace]\nactive_tab = 0\n[[workspace.tabs]]\ntitle = "Stress panes"\nlayout = {node}\n'
+        return f'[window]\nconfirm_close = false\n[workspace]\nactive_tab = 0\n[[workspace.tabs]]\ntitle = "Stress panes"\nlayout = {node}\n'
     count = 3 if kind == "three_tabs" else 1
     tabs = "".join(
         f'[[workspace.tabs]]\ntitle = "Stress tab {index + 1}"\nlayout = {pane(command)}\n'
         for index in range(count)
     )
-    return f"[workspace]\nactive_tab = 0\n{tabs}"
+    return f"[window]\nconfirm_close = false\n[workspace]\nactive_tab = 0\n{tabs}"
 
 
 def dbus(*args):

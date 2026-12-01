@@ -41,7 +41,7 @@ def workspace(count, tabs):
         )
     else:
         body = f'[[workspace.tabs]]\ntitle = "Perf panes"\nlayout = {layout(count)}\n'
-    return '[workspace]\nactive_tab = 0\n' + body
+    return '[window]\nconfirm_close = false\n[workspace]\nactive_tab = 0\n' + body
 
 
 def qdbus(*args):

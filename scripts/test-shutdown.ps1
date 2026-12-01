@@ -81,6 +81,8 @@ try {
             $layout = if ($panes -eq 1) { $leaf } else { '{ kind = "split", axis = "vertical", first = ' + $leaf + ', second = { kind = "split", axis = "horizontal", first = ' + $leaf + ', second = ' + $leaf + ' } }' }
             $workspace = Join-Path $OutputDirectory "$shell-$panes.toml"
             [IO.File]::WriteAllText($workspace, @"
+[window]
+confirm_close = false
 [shell]
 program = '$program'
 args = $arguments

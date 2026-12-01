@@ -58,12 +58,17 @@ those deadlines.
 opacity = 0.85
 transparent_background_colors = true
 blur = true
+confirm_close = true
 ```
 
 The section and fields are optional; opacity defaults to `1.0` (fully opaque). Values
 must be finite numbers in `0.0..=1.0`; out-of-range values, NaN, infinity, invalid
 types, and unknown fields reject the configuration. Invalid reloads retain the
 last valid configuration.
+
+`confirm_close` accepts a boolean and defaults to `true`. When the window
+contains more than one pane or tab, closing it asks for confirmation. Set it to
+`false` to close immediately.
 
 On Linux, valid changes reload while running. `transparent_background_colors`
 accepts a boolean and defaults to `true`. This applies opacity to the default

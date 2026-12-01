@@ -519,6 +519,27 @@ impl Renderer {
         self.palette = palette;
     }
 
+    /// Returns the visible palette entry under a physical window position.
+    pub fn palette_entry_at(&self, position: [f64; 2]) -> Option<usize> {
+        let panel = self.palette.as_ref()?;
+        let size = self.window.inner_size();
+        let scale = self.window.scale_factor();
+        let top = if self.title_bar.is_some() {
+            (TITLE_BAR_HEIGHT * scale).round() as u32
+        } else {
+            0
+        };
+        let metrics = self.font_system.cell_metrics(scale, 13.0).ok()?;
+        palette::entry_at(
+            panel,
+            [size.width, size.height],
+            top,
+            scale,
+            metrics,
+            position,
+        )
+    }
+
     pub fn set_theme(&mut self, theme: RenderTheme) {
         self.theme = theme;
     }

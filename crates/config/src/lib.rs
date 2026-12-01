@@ -580,6 +580,7 @@ pub struct WindowConfig {
     pub opacity: f32,
     pub transparent_background_colors: bool,
     pub blur: bool,
+    pub confirm_close: bool,
 }
 
 impl Default for WindowConfig {
@@ -588,6 +589,7 @@ impl Default for WindowConfig {
             opacity: 1.0,
             transparent_background_colors: true,
             blur: false,
+            confirm_close: true,
         }
     }
 }
@@ -715,6 +717,7 @@ impl Config {
         }
         if let Some(window) = raw.window {
             config.window.blur = window.blur.unwrap_or(false);
+            config.window.confirm_close = window.confirm_close.unwrap_or(true);
             if let Some(transparent) = window.transparent_background_colors {
                 config.window.transparent_background_colors = transparent;
             }
@@ -1021,6 +1024,7 @@ struct RawWindow {
     opacity: Option<f64>,
     transparent_background_colors: Option<bool>,
     blur: Option<bool>,
+    confirm_close: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1847,6 +1851,26 @@ mod window_tests {
             assert!(error.to_string().contains("opacity"), "{error}");
         }
         assert!(Config::parse("[window]\nopactiy = 0.85").is_err());
+    }
+
+    #[test]
+    fn confirm_close_defaults_to_true_and_accepts_boolean() {
+        assert!(Config::parse("").unwrap().window.confirm_close);
+        assert!(Config::parse("[window]").unwrap().window.confirm_close);
+        assert!(
+            Config::parse("[window]\nconfirm_close = true")
+                .unwrap()
+                .window
+                .confirm_close
+        );
+        assert!(
+            !Config::parse("[window]\nconfirm_close = false")
+                .unwrap()
+                .window
+                .confirm_close
+        );
+        assert!(Config::parse("[window]\nconfirm_close = 'false'").is_err());
+        assert!(Config::parse("[window]\nconfirm_clos = false").is_err());
     }
 }
 

@@ -142,6 +142,8 @@ struct Application {
     workspace_name: Option<String>,
     pane_startup_command_prompt: Option<String>,
     workspace_confirmation: Option<WorkspaceConfirmation>,
+    window_close_confirmation: Option<WindowCloseConfirmation>,
+    window_close_keys_held: HashSet<PhysicalKey>,
     workspace_notice: Option<String>,
     unseen_tab_activity: HashSet<TabId>,
     activity_frame: usize,
@@ -167,6 +169,12 @@ enum SavedPickerMode {
 enum WorkspaceConfirmation {
     Overwrite(String),
     Delete(String),
+}
+
+#[derive(Default)]
+struct WindowCloseConfirmation {
+    cancel_selected: bool,
+    pressed_entry: Option<usize>,
 }
 
 fn selection_click_count(
@@ -769,6 +777,8 @@ impl Default for Application {
             workspace_name: None,
             pane_startup_command_prompt: None,
             workspace_confirmation: None,
+            window_close_confirmation: None,
+            window_close_keys_held: HashSet::new(),
             workspace_notice: None,
             unseen_tab_activity: HashSet::new(),
             activity_frame: 0,
@@ -1207,7 +1217,11 @@ impl Application {
                 && let Some(window) = &self.window
             {
                 match control {
-                    0 => event_loop.exit(),
+                    0 => {
+                        if self.request_window_close() {
+                            event_loop.exit();
+                        }
+                    }
                     1 => window.set_maximized(!window.is_maximized()),
                     _ => window.set_minimized(true),
                 }
@@ -1916,7 +1930,93 @@ impl Application {
     }
 
     fn panel_open(&self) -> bool {
-        self.palette.is_some() || self.tab_picker.is_some()
+        self.window_close_confirmation.is_some()
+            || self.palette.is_some()
+            || self.tab_picker.is_some()
+    }
+
+    /// Returns true when the window can close immediately.
+    fn request_window_close(&mut self) -> bool {
+        if self.window_close_confirmation.is_some() {
+            return false;
+        }
+        if !self.config.window.confirm_close
+            || (self.workspace.tabs().len() == 1 && self.workspace.active_tab().panes().len() == 1)
+        {
+            return true;
+        }
+        self.prepare_panel_input();
+        self.chrome = window_chrome::Interaction::default();
+        if let Some(renderer) = &mut self.renderer {
+            renderer.set_palette(None);
+        }
+        self.window_close_confirmation = Some(WindowCloseConfirmation::default());
+        self.invalidate_frame();
+        false
+    }
+
+    fn resolve_window_close(&mut self, close: bool) -> bool {
+        self.window_close_confirmation = None;
+        if !close {
+            self.invalidate_frame();
+        }
+        close
+    }
+
+    fn handle_window_close_key(&mut self, key: &Key) -> bool {
+        let Some(confirmation) = &mut self.window_close_confirmation else {
+            return false;
+        };
+        match key {
+            Key::Named(NamedKey::Escape) => self.resolve_window_close(false),
+            Key::Named(NamedKey::Enter) => {
+                let close = !confirmation.cancel_selected;
+                self.resolve_window_close(close)
+            }
+            Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) => {
+                confirmation.cancel_selected = !confirmation.cancel_selected;
+                self.invalidate_frame();
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn handle_window_close_click(&mut self, state: ElementState) -> bool {
+        let Some(confirmation) = &mut self.window_close_confirmation else {
+            return false;
+        };
+        let entry = self.pointer_position.and_then(|position| {
+            self.renderer
+                .as_ref()?
+                .palette_entry_at([position.x, position.y])
+        });
+        match state {
+            ElementState::Pressed => {
+                confirmation.pressed_entry = entry;
+                false
+            }
+            ElementState::Released => {
+                let pressed = confirmation.pressed_entry.take();
+                if let Some(entry) = entry.filter(|entry| Some(*entry) == pressed) {
+                    self.resolve_window_close(entry == 0)
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    fn window_close_panel(&self) -> Option<PalettePanel> {
+        let confirmation = self.window_close_confirmation.as_ref()?;
+        Some(PalettePanel {
+            title: "Close Window",
+            placeholder: "Close all tabs and panes?",
+            entries: vec!["Close Window".into(), "Cancel".into()],
+            selected: usize::from(confirmation.cancel_selected),
+            footer: "↑↓ Navigate   Enter Select   Esc Cancel",
+            ..PalettePanel::default()
+        })
     }
 
     fn prepare_panel_input(&mut self) {
@@ -2463,14 +2563,19 @@ impl Application {
         self.validate_url_hints();
         self.frame.begin_redraw();
         let ui_stage = startup_stage("initial-ui-and-pane-layout");
-        let overlay = self
-            .workspace_overlay()
-            .or_else(|| self.tab_rename_overlay())
-            .or_else(|| self.search_overlay());
-        let palette = overlay
-            .is_none()
-            .then(|| self.palette_panel().or_else(|| self.tab_picker_panel()))
-            .flatten();
+        let (overlay, palette) = if let Some(confirmation) = self.window_close_panel() {
+            (None, Some(confirmation))
+        } else {
+            let overlay = self
+                .workspace_overlay()
+                .or_else(|| self.tab_rename_overlay())
+                .or_else(|| self.search_overlay());
+            let palette = overlay
+                .is_none()
+                .then(|| self.palette_panel().or_else(|| self.tab_picker_panel()))
+                .flatten();
+            (overlay, palette)
+        };
 
         let scrollback_input_enabled = self.scrollbar_input_enabled();
         let show_copy_confirmation = self.terminal.copy_mode_active()
@@ -3378,7 +3483,9 @@ impl ApplicationHandler<PtyWake> for Application {
             WindowEvent::CloseRequested => {
                 emit_diagnostic(format_args!("app event=close-requested"));
                 self.diagnose("close-requested");
-                event_loop.exit();
+                if self.request_window_close() {
+                    event_loop.exit();
+                }
             }
             WindowEvent::Resized(size) => {
                 emit_diagnostic(format_args!(
@@ -3455,6 +3562,9 @@ impl ApplicationHandler<PtyWake> for Application {
                     self.scrollbar_drag = None;
                     self.scrollbar_click_held = false;
                     self.set_scrollbar_hover(None);
+                    if let Some(confirmation) = &mut self.window_close_confirmation {
+                        confirmation.pressed_entry = None;
+                    }
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => {
@@ -3557,6 +3667,12 @@ impl ApplicationHandler<PtyWake> for Application {
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if self.window_close_confirmation.is_some() {
+                    if button == MouseButton::Left && self.handle_window_close_click(state) {
+                        event_loop.exit();
+                    }
+                    return;
+                }
                 if button == MouseButton::Left
                     && state == ElementState::Released
                     && let Some((candidate, _)) = self.url_click.take()
@@ -3768,6 +3884,9 @@ impl ApplicationHandler<PtyWake> for Application {
                 ..
             } if event.state == ElementState::Released => {
                 self.hint_keys_held.remove(&event.physical_key);
+                if !is_synthetic && self.window_close_keys_held.remove(&event.physical_key) {
+                    return;
+                }
                 if self.should_forward_key_release(event.physical_key, is_synthetic) {
                     self.send_kitty_key(&event);
                 }
@@ -3777,6 +3896,23 @@ impl ApplicationHandler<PtyWake> for Application {
                 is_synthetic,
                 ..
             } if event.state == ElementState::Pressed => {
+                if self.window_close_confirmation.is_some() {
+                    if !is_synthetic && !event.repeat {
+                        self.window_close_keys_held.insert(event.physical_key);
+                        self.keyboard.discard_press(event.physical_key);
+                        if self.handle_window_close_key(&event.logical_key) {
+                            event_loop.exit();
+                        }
+                    }
+                    return;
+                }
+                // A held dismissal key still belongs to the prompt after it closes.
+                if event.repeat && self.window_close_keys_held.contains(&event.physical_key) {
+                    return;
+                }
+                if !event.repeat && !is_synthetic {
+                    self.window_close_keys_held.remove(&event.physical_key);
+                }
                 if is_synthetic && self.terminal.input_modes().keyboard_flags() != 0 {
                     return;
                 }
@@ -7566,6 +7702,46 @@ mod tests {
     #[test]
     fn vertical_split_creates_an_independent_pane() {
         assert_split_creation("split vertical", SplitAxis::Vertical);
+    }
+
+    #[test]
+    fn window_close_confirmation_only_prompts_for_multiple_sessions_when_enabled() {
+        let mut app = Application::default();
+        assert!(app.request_window_close());
+        assert!(app.window_close_panel().is_none());
+
+        app.dispatch_command(Command::NewTab);
+        app.config.window.confirm_close = false;
+        assert!(app.request_window_close());
+        assert!(app.window_close_panel().is_none());
+
+        app.config.window.confirm_close = true;
+        assert!(!app.request_window_close());
+        let panel = app.window_close_panel().unwrap();
+        assert_eq!(panel.entries, ["Close Window", "Cancel"]);
+        assert_eq!(panel.selected, 0);
+        assert!(!app.handle_window_close_key(&Key::Named(NamedKey::Escape)));
+        assert!(app.window_close_panel().is_none());
+        assert_eq!(app.workspace.tabs().len(), 2);
+        assert_pane_runtimes_match_workspace(&app);
+    }
+
+    #[test]
+    fn window_close_confirmation_requires_explicit_approval_even_with_zoom() {
+        let mut app = Application::default();
+        app.dispatch_command(Command::SplitHorizontal);
+        app.dispatch_command(Command::TogglePaneZoom);
+
+        assert!(!app.request_window_close());
+        assert!(!app.handle_window_close_key(&Key::Named(NamedKey::ArrowDown)));
+        assert_eq!(app.window_close_panel().unwrap().selected, 1);
+        assert!(!app.handle_window_close_key(&Key::Named(NamedKey::Enter)));
+        assert!(app.window_close_panel().is_none());
+        assert_pane_runtimes_match_workspace(&app);
+
+        assert!(!app.request_window_close());
+        assert!(!app.request_window_close());
+        assert!(app.handle_window_close_key(&Key::Named(NamedKey::Enter)));
     }
 
     #[test]

@@ -23,6 +23,84 @@ pub(crate) struct PaletteDrawing {
     pub rectangles: Vec<([f32; 4], Rgba)>,
 }
 
+struct PaletteLayout {
+    rect: [u32; 4],
+    metrics: CellMetrics,
+    first: usize,
+    visible: usize,
+    header: usize,
+    footer: usize,
+    padding: u32,
+}
+
+fn layout(
+    panel: &PalettePanel,
+    size: [u32; 2],
+    content_top: u32,
+    scale: f64,
+    metrics: CellMetrics,
+) -> Option<PaletteLayout> {
+    let s = scale as f32;
+    let metrics = metrics.with_vertical_padding((4.0 * s).round() as u32);
+    let margin = ((16.0 * s).round() as u32)
+        .min(size[0] / 8)
+        .min(size[1].saturating_sub(content_top) / 8);
+    let width = ((540.0 * s).round() as u32).min(size[0].saturating_sub(margin * 2));
+    let padding = ((12.0 * s).round() as u32).min(width / 8);
+    let available = size[1].saturating_sub(content_top + margin * 2);
+    let rows = available.saturating_sub(padding * 2) / metrics.height();
+    let columns = width.saturating_sub(padding * 2) / metrics.width();
+    if rows == 0 || columns == 0 {
+        return None;
+    }
+    let header = if rows >= 4 { 2 } else { 1 };
+    let footer = usize::from(rows >= 4);
+    let visible = (rows as usize - header - footer)
+        .min(8)
+        .min(panel.entries.len().max(1));
+    let rows = visible + header + footer;
+    let height = rows as u32 * metrics.height() + padding * 2;
+    let rect = [(size[0] - width) / 2, content_top + margin, width, height];
+    let first = panel
+        .selected
+        .saturating_sub(visible / 2)
+        .min(panel.entries.len().saturating_sub(visible));
+    Some(PaletteLayout {
+        rect,
+        metrics,
+        first,
+        visible,
+        header,
+        footer,
+        padding,
+    })
+}
+
+pub(crate) fn entry_at(
+    panel: &PalettePanel,
+    size: [u32; 2],
+    content_top: u32,
+    scale: f64,
+    metrics: CellMetrics,
+    position: [f64; 2],
+) -> Option<usize> {
+    let layout = layout(panel, size, content_top, scale, metrics)?;
+    let [left, top, width, height] = layout.rect;
+    let x = position[0];
+    let y = position[1];
+    if x < left as f64 || x >= (left + width) as f64 || y < top as f64 || y >= (top + height) as f64
+    {
+        return None;
+    }
+    let row = ((y - top as f64 - layout.padding as f64) / layout.metrics.height() as f64).floor()
+        as usize;
+    if row < layout.header || row >= layout.header + layout.visible {
+        return None;
+    }
+    let entry = layout.first + row - layout.header;
+    (entry < panel.entries.len()).then_some(entry)
+}
+
 /// Quiet the terminal behind the palette without adding a layer of alpha.
 pub(crate) fn dim(data: &mut TerminalRenderData, theme: &RenderTheme) {
     fn tint(color: &mut Rgba, toward: Rgba) {
@@ -49,30 +127,15 @@ pub(crate) fn drawing(
     opacity: f32,
 ) -> Option<PaletteDrawing> {
     let s = scale as f32;
-    let metrics = metrics.with_vertical_padding((4.0 * s).round() as u32);
-    let margin = ((16.0 * s).round() as u32)
-        .min(size[0] / 8)
-        .min(size[1].saturating_sub(content_top) / 8);
-    let width = ((540.0 * s).round() as u32).min(size[0].saturating_sub(margin * 2));
-    let padding = ((12.0 * s).round() as u32).min(width / 8);
-    let available = size[1].saturating_sub(content_top + margin * 2);
-    let rows = available.saturating_sub(padding * 2) / metrics.height();
+    let layout = layout(panel, size, content_top, scale, metrics)?;
+    let metrics = layout.metrics;
+    let [_, _, width, height] = layout.rect;
+    let padding = layout.padding;
+    let header = layout.header;
+    let visible = layout.visible;
+    let first = layout.first;
     let columns = width.saturating_sub(padding * 2) / metrics.width();
-    if rows == 0 || columns == 0 {
-        return None;
-    }
-    let header = if rows >= 4 { 2 } else { 1 };
-    let footer = usize::from(rows >= 4);
-    let visible = (rows as usize - header - footer)
-        .min(8)
-        .min(panel.entries.len().max(1));
-    let rows = visible + header + footer;
-    let height = rows as u32 * metrics.height() + padding * 2;
-    let rect = [(size[0] - width) / 2, content_top + margin, width, height];
-    let first = panel
-        .selected
-        .saturating_sub(visible / 2)
-        .min(panel.entries.len().saturating_sub(visible));
+    let rows = visible + header + layout.footer;
 
     // This is a local readability surface, not a whole-window opacity change.
     // At opacity 1 the existing opaque rendering path remains opaque.
@@ -199,7 +262,7 @@ pub(crate) fn drawing(
             );
         }
     }
-    if footer != 0 {
+    if layout.footer != 0 {
         line(rows - 1, panel.footer, theme.ui.muted, None);
     }
     Some(PaletteDrawing {
@@ -215,7 +278,7 @@ pub(crate) fn drawing(
             scrollbar_hover: None,
             search_markers: Vec::new(),
         },
-        rect,
+        rect: layout.rect,
         metrics,
         text_offset: [padding as f32; 2],
         rectangles,
@@ -238,6 +301,61 @@ mod tests {
             footer: "↑↓ Navigate   Enter Run   Esc Close",
             ..PalettePanel::default()
         }
+    }
+
+    #[test]
+    fn palette_hit_test_matches_visible_entry_rows_and_skips_chrome() {
+        let panel = panel(29);
+        let size = [800, 600];
+        let scale = 1.0;
+        let metrics = CellMetrics::from_physical(8, 16, 13.0);
+        let layout = layout(&panel, size, 32, scale, metrics).unwrap();
+        let x = (layout.rect[0] + layout.rect[2] / 2) as f64;
+        let row_y = |row: usize| {
+            (layout.rect[1] + layout.padding + row as u32 * layout.metrics.height()) as f64 + 1.0
+        };
+
+        assert_eq!(
+            entry_at(&panel, size, 32, scale, metrics, [x, row_y(layout.header)]),
+            Some(layout.first)
+        );
+        assert_eq!(
+            entry_at(
+                &panel,
+                size,
+                32,
+                scale,
+                metrics,
+                [x, row_y(layout.header + layout.visible - 1)]
+            ),
+            Some(layout.first + layout.visible - 1)
+        );
+        assert_eq!(
+            entry_at(&panel, size, 32, scale, metrics, [x, row_y(0)]),
+            None
+        );
+        assert_eq!(
+            entry_at(
+                &panel,
+                size,
+                32,
+                scale,
+                metrics,
+                [x, row_y(layout.header + layout.visible)]
+            ),
+            None
+        );
+        assert_eq!(
+            entry_at(
+                &panel,
+                size,
+                32,
+                scale,
+                metrics,
+                [0.0, row_y(layout.header)]
+            ),
+            None
+        );
     }
 
     #[test]

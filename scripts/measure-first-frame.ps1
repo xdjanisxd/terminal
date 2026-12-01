@@ -4,6 +4,7 @@ param(
     [string]$Executable,
     [string]$OutputDirectory,
     [switch]$RendererDiagnostics,
+    # Supplied multi-session workspaces used for unattended cleanup need [window] confirm_close = false.
     [string]$Workspace
 )
 $ErrorActionPreference = 'Stop'
