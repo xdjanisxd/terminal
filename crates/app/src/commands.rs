@@ -245,10 +245,10 @@ impl Default for Palette {
 }
 
 impl Palette {
-    pub fn from_entries(entries: Vec<PaletteEntry>) -> Self {
+    pub fn from_entries(entries: Vec<PaletteEntry>, selected: usize) -> Self {
         Self {
             query: String::new(),
-            selected: 0,
+            selected: selected.min(entries.len().saturating_sub(1)),
             entries,
         }
     }
@@ -286,11 +286,7 @@ impl Palette {
                 name: format!("Theme: {}", preset.name()),
             });
         }
-        Self {
-            query: String::new(),
-            selected: 0,
-            entries,
-        }
+        Self::from_entries(entries, 0)
     }
     pub fn query(&self) -> &str {
         &self.query

@@ -136,7 +136,7 @@ These are the bindings in `terminal-config` on this branch. Commands without a d
 | `Ctrl+Shift+U` | `open_url_hints` | Show keyboard hints beside visible HTTP/HTTPS URLs. |
 | `Ctrl+Shift+X` | `toggle_copy_mode` | Navigate and copy terminal output with the keyboard. |
 | `Ctrl+Shift+P` | `open_palette` | Open the command palette. |
-| `Ctrl+Shift+Space` | `open_tab_picker` | Open the searchable tab picker. |
+| `Ctrl+Shift+Space` | `open_tab_picker` | Open the searchable tab picker with the active tab selected. |
 | `Ctrl+Shift+T` | `new_tab` | Open a new tab. |
 | `Ctrl+Shift+E` | `split_vertical` | Split into left and right panes. |
 | `Ctrl+Shift+O` | `split_horizontal` | Split into top and bottom panes. |
