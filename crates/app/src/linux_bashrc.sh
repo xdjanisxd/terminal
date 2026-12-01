@@ -14,9 +14,8 @@ unset __TERMINAL_NO_RC __TERMINAL_RCFILE
 export -n __TERMINAL_FILE_HINT_DIR
 
 __terminal_open_file_hint() {
-    local __ticket=${1-} __request __path __line __column
-    [[ $__ticket =~ ^[0-9]+$ && -n ${__TERMINAL_FILE_HINT_DIR-} ]] || return 0
-    __request="$__TERMINAL_FILE_HINT_DIR/file-hint-$__ticket"
+    [[ -n ${__TERMINAL_FILE_HINT_DIR-} ]] || return 0
+    local __request="$__TERMINAL_FILE_HINT_DIR/file-hint" __path __line __column
     [[ -f $__request ]] || return 0
     {
         IFS= read -r __path &&
@@ -46,12 +45,14 @@ __terminal_open_file_hint() {
 }
 
 __terminal_report_prompt() {
-    local __terminal_status=$? LC_ALL=C __terminal_path= __terminal_char __terminal_hex __terminal_i
+    local __terminal_status=$?
     # Apply a restored root once, after all user initialization/prompt hooks.
     if [[ -n ${__TERMINAL_ROOT+x} ]]; then
         builtin cd -- "$__TERMINAL_ROOT" || :
         unset __TERMINAL_ROOT
     fi
+    __terminal_open_file_hint || :
+    local LC_ALL=C __terminal_path= __terminal_char __terminal_hex __terminal_i
     for ((__terminal_i=0; __terminal_i<${#PWD}; __terminal_i++)); do
         __terminal_char=${PWD:__terminal_i:1}
         case $__terminal_char in

@@ -4,19 +4,14 @@ use std::{
     fs, io,
     os::unix::fs::DirBuilderExt,
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
 };
 use terminal_pty::PtySpawnConfig;
 
 pub(super) struct IntegrationFiles(PathBuf);
 
-#[derive(Clone)]
 pub(crate) struct FileHintRequests {
-    directory: Arc<PathBuf>,
-    next: Arc<AtomicU64>,
+    directory: PathBuf,
 }
 
 impl FileHintRequests {
@@ -25,9 +20,7 @@ impl FileHintRequests {
         path: &std::path::Path,
         line: Option<u32>,
         column: Option<u32>,
-    ) -> io::Result<u64> {
-        let ticket = self.next.fetch_add(1, Ordering::Relaxed);
-        let request = self.directory.join(format!("file-hint-{ticket}"));
+    ) -> io::Result<()> {
         use std::os::unix::ffi::OsStrExt;
         let mut contents = path.as_os_str().as_bytes().to_vec();
         if contents.contains(&b'\n') {
@@ -45,12 +38,15 @@ impl FileHintRequests {
             contents.extend_from_slice(column.to_string().as_bytes());
         }
         contents.push(b'\n');
-        fs::write(request, contents)?;
-        Ok(ticket)
+        // A prompt can arrive while the request is being written. Publish
+        // the complete record in one rename so the shell can read it once.
+        let staged = self.directory.join("file-hint.tmp");
+        fs::write(&staged, contents)?;
+        fs::rename(staged, self.directory.join("file-hint"))
     }
 
-    pub(crate) fn cancel(&self, ticket: u64) {
-        let _ = fs::remove_file(self.directory.join(format!("file-hint-{ticket}")));
+    pub(crate) fn cancel(&self) {
+        let _ = fs::remove_file(self.directory.join("file-hint"));
     }
 }
 
@@ -81,8 +77,7 @@ impl IntegrationFiles {
 
     pub(super) fn file_hint_requests(&self) -> FileHintRequests {
         FileHintRequests {
-            directory: Arc::new(self.0.clone()),
-            next: Arc::new(AtomicU64::new(0)),
+            directory: self.0.clone(),
         }
     }
 }
@@ -301,9 +296,9 @@ mod tests {
         let files = IntegrationFiles::new().unwrap();
         let requests = files.file_hint_requests();
         let path = PathBuf::from("src/a file.rs");
-        let ticket = requests.create(&path, Some(42), Some(7)).unwrap();
+        requests.create(&path, Some(42), Some(7)).unwrap();
         assert_eq!(
-            fs::read_to_string(files.0.join(format!("file-hint-{ticket}"))).unwrap(),
+            fs::read_to_string(files.0.join("file-hint")).unwrap(),
             "src/a file.rs\n42\n7\n"
         );
     }

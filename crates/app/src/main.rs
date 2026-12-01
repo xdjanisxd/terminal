@@ -312,7 +312,7 @@ struct FileHintShell {
     // A prompt following a submitted line can be reused. Input after that
     // submission may be typeahead, so a later prompt alone cannot clear it.
     awaiting_prompt: Option<u64>,
-    pending: Option<(u64, u64)>,
+    pending: Option<u64>,
 }
 
 impl Default for FileHintShell {
@@ -327,17 +327,17 @@ impl Default for FileHintShell {
 
 impl FileHintShell {
     fn cancel_request(&mut self) {
-        if let Some((ticket, _)) = self.pending.take()
+        if self.pending.take().is_some()
             && let Some(requests) = &self.requests
         {
-            requests.cancel(ticket);
+            requests.cancel();
         }
     }
 
     fn on_prompt(&mut self, version: u64) {
         if self
             .pending
-            .is_some_and(|(_, submitted_at)| version > submitted_at)
+            .is_some_and(|submitted_at| version > submitted_at)
         {
             self.cancel_request();
         }
@@ -2168,15 +2168,16 @@ impl Application {
                     target.path.display()
                 ));
             }
-            let ticket = requests
+            requests
                 .create(&target.path, target.line, target.column)
                 .map_err(|error| format!("Could not prepare file hint: {error}"))?;
-            let command = format!("\\__terminal_open_file_hint {ticket}\r").into_bytes();
-            if let Err(error) = pty.write_when_child_foreground(command) {
-                requests.cancel(ticket);
+            // Submit an empty line so the shell consumes the request from
+            // its prompt hook without echoing anything or adding history.
+            if let Err(error) = pty.write_when_child_foreground(vec![b'\r']) {
+                requests.cancel();
                 return Err(format!("Could not open file: {error}"));
             }
-            self.file_hint_shell.pending = Some((ticket, version));
+            self.file_hint_shell.pending = Some(version);
             self.file_hint_shell.record_input(true, version);
             self.terminal.return_to_live_viewport();
             Ok(())

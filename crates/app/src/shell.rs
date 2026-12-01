@@ -172,11 +172,11 @@ pub(crate) enum FileHintRequests {}
 
 #[cfg(not(target_os = "linux"))]
 impl FileHintRequests {
-    pub(crate) fn create(&self, _: &Path, _: Option<u32>, _: Option<u32>) -> std::io::Result<u64> {
+    pub(crate) fn create(&self, _: &Path, _: Option<u32>, _: Option<u32>) -> std::io::Result<()> {
         match *self {}
     }
 
-    pub(crate) fn cancel(&self, _: u64) {
+    pub(crate) fn cancel(&self) {
         match *self {}
     }
 }

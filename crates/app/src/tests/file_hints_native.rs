@@ -22,6 +22,24 @@ fn wait_for(app: &mut Application, description: &str, condition: impl Fn(&Applic
     panic!("Timed out waiting for {description}");
 }
 
+fn assert_file_hint_helper_is_hidden(app: &Application) {
+    let mut visible = String::new();
+    for row in 0..app.terminal.dimensions().rows() {
+        for column in 0..app.terminal.dimensions().columns() {
+            if let Some(cell) = app.terminal.viewport_cell(row, column) {
+                visible.push(cell.character());
+            }
+        }
+        visible.push('\n');
+    }
+    assert!(!visible.contains("__terminal_open_file_hint"), "{visible}");
+    for row in 0..app.terminal.scrollback_len() {
+        let history = app.terminal.scrollback_row(row).unwrap();
+        let text: String = history.iter().map(|cell| cell.character()).collect();
+        assert!(!text.contains("__terminal_open_file_hint"), "{text}");
+    }
+}
+
 fn open_mode(app: &mut Application) {
     app.modifiers = ModifiersState::CONTROL | ModifiersState::SHIFT;
     let command = app
@@ -132,6 +150,7 @@ fn real_git_status_and_neovim_in_the_same_pane() {
         wait_for(&mut app, "shell after closing Neovim", |app| {
             app.terminal.shell_prompt_version() == 3
         });
+        assert_file_hint_helper_is_hidden(&app);
 
         assert!(app.write_terminal_input(b"printf '  --> \"src/new case.rs\":2:4\\n'".to_vec()));
         assert!(app.write_terminal_input(vec![b'\r']));
@@ -149,6 +168,7 @@ fn real_git_status_and_neovim_in_the_same_pane() {
         wait_for(&mut app, "shell after closing Neovim again", |app| {
             app.terminal.shell_prompt_version() == 5
         });
+        assert_file_hint_helper_is_hidden(&app);
         assert_eq!(
             fs::read_to_string(directory.join("position")).unwrap(),
             "2\n4\n"
@@ -163,6 +183,7 @@ fn real_git_status_and_neovim_in_the_same_pane() {
         wait_for(&mut app, "shell after the untracked file", |app| {
             app.terminal.shell_prompt_version() == 6
         });
+        assert_file_hint_helper_is_hidden(&app);
 
         assert!(app.write_terminal_input(b"sleep 3".to_vec()));
         assert!(app.write_terminal_input(vec![b'\r']));
