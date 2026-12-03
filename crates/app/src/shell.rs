@@ -193,6 +193,9 @@ impl terminal_pty::PtySession for ShellSession {
     fn write(&mut self, bytes: &[u8]) -> Result<(), terminal_pty::PtyError> {
         self.session.write(bytes)
     }
+    fn foreground_ssh_target(&self) -> Option<String> {
+        self.session.foreground_ssh_target()
+    }
     #[cfg(target_os = "linux")]
     fn write_when_child_foreground(&mut self, bytes: &[u8]) -> Result<(), terminal_pty::PtyError> {
         if self._integration.is_none() {

@@ -99,6 +99,8 @@ pub enum RedrawOutcome {
 /// A terminal and its physical viewport, supplied by the workspace owner.
 pub struct PaneRenderInput<'a> {
     pub terminal: &'a terminal_core::TerminalState,
+    /// Optional terminal palette override for this pane.
+    pub theme: Option<&'a RenderTheme>,
     pub rect: [u32; 4],
     pub focused: bool,
     pub scrollbar_hover: Option<ScrollbarHit>,
@@ -461,8 +463,9 @@ impl Renderer {
             }
         }
         if self.palette.is_some() {
-            for (pane, _, _) in &mut data {
-                palette::dim(pane, &self.theme);
+            for (input, (pane, _, _)) in panes.iter().zip(&mut data) {
+                let theme = input.theme.unwrap_or(&self.theme);
+                palette::dim(pane, theme);
             }
         }
         drop(projection_stage);
@@ -1091,6 +1094,7 @@ fn project_panes_with_opacity(
     panes
         .iter()
         .map(|pane| {
+            let theme = pane.theme.unwrap_or(theme);
             let mut data = TerminalRenderData::from_terminal_with_opacity(
                 pane.terminal,
                 theme,
@@ -1223,12 +1227,14 @@ mod tests {
             &[
                 PaneRenderInput {
                     terminal: &left,
+                    theme: None,
                     rect: [0, 0, 30, 40],
                     focused: false,
                     scrollbar_hover: Some(super::ScrollbarHit::Thumb),
                 },
                 PaneRenderInput {
                     terminal: &right,
+                    theme: None,
                     rect: [30, 0, 31, 40],
                     focused: true,
                     scrollbar_hover: None,
@@ -1246,6 +1252,53 @@ mod tests {
         assert_eq!(data[0].0.scrollbar_hover, Some(super::ScrollbarHit::Thumb));
         assert!(data[1].0.cursor.is_some());
         assert!(!data[0].2 && data[1].2);
+    }
+
+    #[test]
+    fn pane_projection_uses_each_panes_terminal_palette() {
+        use terminal_core::{TerminalDimensions, TerminalParser, TerminalState};
+        let mut terminal = TerminalState::new(TerminalDimensions::new(2, 4).unwrap());
+        TerminalParser::new()
+            .advance(&mut terminal, b"S\x1b[31mA")
+            .unwrap();
+        let local = super::RenderTheme::default();
+        let mut ansi = local.ansi;
+        ansi[1] = super::Rgba([0.7, 0.2, 0.6, 1.0]);
+        let ssh = super::RenderTheme {
+            foreground: super::Rgba([0.2, 0.8, 0.3, 1.0]),
+            background: super::Rgba([0.1, 0.2, 0.7, 1.0]),
+            cursor: super::Rgba([0.9, 0.8, 0.3, 1.0]),
+            ansi,
+            ..local.clone()
+        };
+
+        let data = project_panes(
+            &[
+                PaneRenderInput {
+                    terminal: &terminal,
+                    theme: Some(&ssh),
+                    rect: [0, 0, 40, 20],
+                    focused: true,
+                    scrollbar_hover: None,
+                },
+                PaneRenderInput {
+                    terminal: &terminal,
+                    theme: None,
+                    rect: [40, 0, 40, 20],
+                    focused: false,
+                    scrollbar_hover: None,
+                },
+            ],
+            None,
+            &local,
+        );
+
+        for ((pane, _, _), theme) in data.iter().zip([&ssh, &local]) {
+            assert_eq!(pane.surface_background, theme.background);
+            assert_eq!(pane.cursor_color, theme.cursor);
+            assert_eq!(pane.cells[0].foreground, theme.foreground);
+            assert_eq!(pane.cells[1].foreground, theme.ansi[1]);
+        }
     }
 
     #[test]

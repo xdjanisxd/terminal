@@ -78,6 +78,12 @@ ansi = [
 # scrollbar_thumb_hover = "#f2f2f2"
 # See docs/CONFIG.md for the complete fallback chain.
 
+# Apply a built-in palette to panes while a matching local OpenSSH destination
+# is in the foreground. Destination names are matched case-insensitively.
+# [ssh.themes]
+# prod = "dracula"
+# staging = "solarized_dark"
+
 # IMPORTANT: any [[bindings]] entries replace the entire built-in binding list.
 # Keep every default shortcut you still want. bindings = [] disables them all.
 # Chords use Ctrl (or Control), Shift, and Alt in any order, then a key.

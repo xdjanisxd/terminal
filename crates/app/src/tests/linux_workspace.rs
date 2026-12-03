@@ -76,6 +76,83 @@ fn wait_for_prompts(app: &mut Application, shell: &ShellConfig, count: u64) {
 }
 
 #[test]
+fn linux_ssh_theme_tracks_foreground_openssh() {
+    use std::process::Command as ProcessCommand;
+
+    for (program, flag) in [("bash", "--version"), ("ssh", "-V")] {
+        if ProcessCommand::new(program).arg(flag).output().is_err() {
+            eprintln!("SSH theme test skipped unavailable program {program}");
+            return;
+        }
+    }
+
+    fn wait_for(app: &mut Application, label: &str, ready: impl Fn(&Application) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            app.drain_pty_events(false);
+            if ready(app) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {label}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    let mut app = Application {
+        config: Config::parse("[ssh.themes]\nprod = 'dracula'").unwrap(),
+        ..Application::default()
+    };
+    attach_workers(
+        &mut app,
+        &ShellConfig {
+            program: "bash".into(),
+            args: vec!["--noprofile".into(), "--norc".into()],
+            env: Default::default(),
+        },
+    );
+    app.update_ssh_monitoring();
+    wait_for(&mut app, "local shell prompt", |app| {
+        app.terminal.shell_prompt_version() > 0
+    });
+
+    // The proxy consumes the client version and then holds the handshake open
+    // until SSH closes its stdin. This uses real OpenSSH without a network server.
+    assert!(
+        app.write_to_pty(
+            b"ssh -F /dev/null -o 'ProxyCommand=sh -c \"while read -r line; do :; done\"' prod\n"
+                .to_vec()
+        )
+    );
+    let dracula = Some(terminal_config::ThemePreset::Dracula);
+    wait_for(&mut app, "SSH handshake palette", |app| {
+        app.ssh_theme.preset == dracula
+    });
+
+    let before_suspend = app.terminal.shell_prompt_version();
+    assert!(app.write_to_pty(vec![0x1a])); // Ctrl+Z
+    wait_for(&mut app, "local palette after suspend", |app| {
+        app.ssh_theme.preset.is_none() && app.terminal.shell_prompt_version() > before_suspend
+    });
+
+    assert!(app.write_to_pty(b"fg\n".to_vec()));
+    wait_for(&mut app, "SSH palette after fg", |app| {
+        app.ssh_theme.preset == dracula
+    });
+
+    let before_interrupt = app.terminal.shell_prompt_version();
+    assert!(app.write_to_pty(vec![0x03])); // Ctrl+C
+    wait_for(&mut app, "local palette after Ctrl+C", |app| {
+        app.ssh_theme.preset.is_none() && app.terminal.shell_prompt_version() > before_interrupt
+    });
+
+    let before_failure = app.terminal.shell_prompt_version();
+    assert!(app.write_to_pty(b"ssh -F /dev/null -o ProxyCommand=false prod\n".to_vec()));
+    wait_for(&mut app, "local palette after failed SSH", |app| {
+        app.ssh_theme.preset.is_none() && app.terminal.shell_prompt_version() > before_failure
+    });
+}
+
+#[test]
 fn linux_saved_workspace_native_cwd_and_startup_commands() {
     use std::time::{Duration, Instant};
     for (program, args) in [

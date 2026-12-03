@@ -59,7 +59,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use terminal_config::{Command, Config, FontConfig, Rgb, ShellConfig, Theme};
+use terminal_config::{Command, Config, FontConfig, Rgb, ShellConfig, Theme, ThemePreset};
 
 use terminal_core::{
     CellColor, CopyModeMotion, CursorKey, EditingKey, InputModes, MAX_COLUMNS, MAX_GRID_CELLS,
@@ -100,6 +100,7 @@ struct Application {
     parser: TerminalParser,
     terminal: TerminalState,
     pty: Option<PtyWorker>,
+    ssh_theme: SshPaneTheme,
     pending_startup_command: Option<String>,
     file_hint_shell: FileHintShell,
     inherited_cwd: Option<PathBuf>,
@@ -358,6 +359,7 @@ struct PaneRuntime {
     parser: TerminalParser,
     terminal: TerminalState,
     pty: Option<PtyWorker>,
+    ssh_theme: SshPaneTheme,
     pending_startup_command: Option<String>,
     file_hint_shell: FileHintShell,
     inherited_cwd: Option<PathBuf>,
@@ -371,10 +373,40 @@ impl PaneRuntime {
             parser: TerminalParser::with_osc52_policy(Osc52Policy::Deny),
             terminal,
             pty: None,
+            ssh_theme: SshPaneTheme::default(),
             pending_startup_command: None,
             file_hint_shell: FileHintShell::default(),
             inherited_cwd: None,
         }
+    }
+}
+
+#[derive(Default)]
+struct SshPaneTheme {
+    target: Option<String>,
+    preset: Option<ThemePreset>,
+    render: Option<Box<RenderTheme>>,
+}
+
+impl SshPaneTheme {
+    fn apply(&mut self, terminal: &mut TerminalState, config: &Config) -> bool {
+        let preset = self
+            .target
+            .as_deref()
+            .and_then(|target| config.ssh_theme(target));
+        let changed = self.preset != preset;
+        if changed {
+            self.preset = preset;
+            self.render = preset.map(|preset| {
+                let theme = Theme::from_preset(preset);
+                set_terminal_theme_colors(terminal, &theme);
+                Box::new(render_theme(&theme))
+            });
+        }
+        if preset.is_none() {
+            set_terminal_theme_colors(terminal, &config.theme);
+        }
+        changed
     }
 }
 
@@ -785,6 +817,7 @@ impl Default for Application {
             parser: TerminalParser::with_osc52_policy(Osc52Policy::Deny),
             terminal,
             pty: None,
+            ssh_theme: SshPaneTheme::default(),
             pending_startup_command: None,
             file_hint_shell: FileHintShell::default(),
             inherited_cwd: None,
@@ -1053,6 +1086,7 @@ impl Application {
             Ok(workspace) => {
                 self.exited_panes.clear();
                 self.pty.take();
+                self.ssh_theme = SshPaneTheme::default();
                 self.pending_startup_command = None;
                 self.file_hint_shell = FileHintShell::default();
                 self.inherited_cwd = None;
@@ -1182,9 +1216,10 @@ impl Application {
                     }
                     self.invalidate_frame();
                 }
-                if config.theme != self.config.theme {
-                    self.apply_terminal_theme(&config.theme);
-                }
+                let theme_changed = config.theme != self.config.theme
+                    || config.ssh_themes != self.config.ssh_themes;
+                let monitoring_changed =
+                    config.ssh_themes.is_empty() != self.config.ssh_themes.is_empty();
                 if config.cursor != self.config.cursor {
                     let cursor_style = configured_cursor_style(&config);
                     self.terminal.set_cursor_style_default(cursor_style);
@@ -1202,20 +1237,37 @@ impl Application {
                     self.font_size = config.font.size;
                 }
                 self.config = config;
+                if monitoring_changed {
+                    self.update_ssh_monitoring();
+                }
+                if theme_changed {
+                    self.apply_terminal_theme();
+                }
             }
             Err(error) => eprintln!("config reload rejected; keeping last valid config: {error}"),
         }
     }
 
-    fn apply_terminal_theme(&mut self, theme: &Theme) {
-        set_terminal_theme_colors(&mut self.terminal, theme);
+    fn apply_terminal_theme(&mut self) {
+        self.ssh_theme.apply(&mut self.terminal, &self.config);
         for pane in self.inactive_panes.values_mut() {
-            set_terminal_theme_colors(&mut pane.terminal, theme);
+            pane.ssh_theme.apply(&mut pane.terminal, &self.config);
         }
         if let Some(renderer) = self.renderer.as_mut() {
-            renderer.set_theme(render_theme(theme));
+            renderer.set_theme(render_theme(&self.config.theme));
         }
         self.invalidate_frame();
+    }
+
+    fn update_ssh_monitoring(&self) {
+        let enabled = !self.config.ssh_themes.is_empty();
+        for worker in self.pty.iter().chain(
+            self.inactive_panes
+                .values()
+                .filter_map(|pane| pane.pty.as_ref()),
+        ) {
+            worker.set_ssh_monitoring(enabled);
+        }
     }
 
     fn load_workspace(&mut self, definition: &WorkspaceDefinition) {
@@ -1418,6 +1470,7 @@ impl Application {
             parser: std::mem::replace(&mut self.parser, next_runtime.parser),
             terminal: std::mem::replace(&mut self.terminal, next_runtime.terminal),
             pty: std::mem::replace(&mut self.pty, next_runtime.pty),
+            ssh_theme: std::mem::replace(&mut self.ssh_theme, next_runtime.ssh_theme),
             pending_startup_command: std::mem::replace(
                 &mut self.pending_startup_command,
                 next_runtime.pending_startup_command,
@@ -1822,9 +1875,8 @@ impl Application {
             PaletteAction::Command(command) => self.dispatch_command(command),
             PaletteAction::SavedWorkspace(name) => self.open_saved_workspace(&name),
             PaletteAction::Theme(preset) => {
-                let theme = Theme::from_preset(preset);
-                self.apply_terminal_theme(&theme);
-                self.config.theme = theme;
+                self.config.theme = Theme::from_preset(preset);
+                self.apply_terminal_theme();
             }
             PaletteAction::ProjectTab(root) => self.create_pane_at_root(None, Some(root)),
             PaletteAction::ProjectSplit(root, axis) => {
@@ -2791,13 +2843,15 @@ impl Application {
             .pane_rects(surface)
             .into_iter()
             .filter_map(|(pane_id, rect)| {
-                let terminal = if pane_id == self.active_runtime_pane {
-                    &self.terminal
+                let (terminal, ssh_theme) = if pane_id == self.active_runtime_pane {
+                    (&self.terminal, &self.ssh_theme)
                 } else {
-                    &self.inactive_panes.get(&pane_id)?.terminal
+                    let pane = self.inactive_panes.get(&pane_id)?;
+                    (&pane.terminal, &pane.ssh_theme)
                 };
                 Some(PaneRenderInput {
                     terminal,
+                    theme: ssh_theme.render.as_deref(),
                     rect: [rect.x, rect.y, rect.width, rect.height],
                     focused: pane_id == self.workspace.active_pane(),
                     scrollbar_hover: (pane_id == self.workspace.active_pane()
@@ -3049,6 +3103,7 @@ impl Application {
                 configuration,
             ) {
                 Ok((worker, requests)) => {
+                    worker.set_ssh_monitoring(!self.config.ssh_themes.is_empty());
                     self.file_hint_shell = FileHintShell {
                         requests,
                         ..FileHintShell::default()
@@ -3092,6 +3147,7 @@ impl Application {
                     self.config.shell.as_ref(),
                 ) {
                     Ok((worker, requests)) => {
+                        worker.set_ssh_monitoring(!self.config.ssh_themes.is_empty());
                         runtime.file_hint_shell = FileHintShell {
                             requests,
                             ..FileHintShell::default()
@@ -3186,6 +3242,10 @@ impl Application {
                 continue;
             }
             let is_visible = visible.contains(&pane_id);
+            if let PtyWorkerEvent::SshTargetChanged(target) = event {
+                visible_output |= self.update_ssh_target(pane_id, target) && is_visible;
+                continue;
+            }
             let parse_started = self.throughput.as_ref().map(|_| Instant::now());
             let output_bytes = match &event {
                 PtyWorkerEvent::Output(PtyOutput::Bytes(bytes)) => Some(bytes.as_slice()),
@@ -3241,8 +3301,23 @@ impl Application {
         visible_output
     }
 
+    fn update_ssh_target(&mut self, pane_id: PaneId, target: Option<String>) -> bool {
+        let (terminal, theme) = if pane_id == self.active_runtime_pane {
+            (&mut self.terminal, &mut self.ssh_theme)
+        } else if let Some(pane) = self.inactive_panes.get_mut(&pane_id) {
+            (&mut pane.terminal, &mut pane.ssh_theme)
+        } else {
+            return false;
+        };
+        theme.target = target;
+        theme.apply(terminal, &self.config)
+    }
+
     fn handle_pty_event(&mut self, event: PtyWorkerEvent) -> bool {
         match event {
+            PtyWorkerEvent::SshTargetChanged(target) => {
+                self.update_ssh_target(self.active_runtime_pane, target)
+            }
             PtyWorkerEvent::Output(PtyOutput::Bytes(bytes)) => {
                 let parse_started = std::time::Instant::now();
                 let previous_title_version = self.terminal.shell_title_version();
@@ -4395,7 +4470,8 @@ fn handle_background_pty_event(
             finish_background_pty_output(pane_id, runtime, &bytes, replies);
             published
         }
-        PtyWorkerEvent::Output(PtyOutput::Eof | PtyOutput::Exited(_)) => false,
+        PtyWorkerEvent::Output(PtyOutput::Eof | PtyOutput::Exited(_))
+        | PtyWorkerEvent::SshTargetChanged(_) => false,
         PtyWorkerEvent::Error(error) => {
             runtime.file_hint_shell.cancel_request();
             eprintln!("background shell worker error: {error}");
@@ -6531,6 +6607,78 @@ mod tests {
                 expected,
             );
         }
+    }
+
+    #[test]
+    fn ssh_themes_follow_panes_and_reload_to_the_latest_local_palette() {
+        let state = saved_state_path();
+        let path = state.path();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            "[ssh.themes]\nprod = 'dracula'\nstaging = 'solarized_dark'\n",
+        )
+        .unwrap();
+        let mut app = Application {
+            config_path: path.clone(),
+            ..Application::default()
+        };
+        app.reload_config();
+        let prod = app.workspace.active_pane();
+        app.create_pane(Some(SplitAxis::Vertical));
+        let staging = app.workspace.active_pane();
+
+        assert!(app.update_ssh_target(prod, Some("PROD.".into())));
+        assert!(app.handle_pty_event(PtyWorkerEvent::SshTargetChanged(Some("staging".into()))));
+        let query = b"\x1b]11;?\x07\x1b]4;1;?\x07";
+        let solarized = [
+            b"\x1b]11;rgb:0000/2b2b/3636\x07".to_vec(),
+            b"\x1b]4;1;rgb:dcdc/3232/2f2f\x07".to_vec(),
+        ];
+        assert_eq!(
+            parse_terminal_output(&mut app.parser, &mut app.terminal, query),
+            solarized
+        );
+        let prod_runtime = app.inactive_panes.get_mut(&prod).unwrap();
+        assert_eq!(
+            parse_terminal_output(&mut prod_runtime.parser, &mut prod_runtime.terminal, query),
+            [
+                b"\x1b]11;rgb:2828/2a2a/3636\x07".to_vec(),
+                b"\x1b]4;1;rgb:ffff/5555/5555\x07".to_vec(),
+            ]
+        );
+
+        fs::write(&path, "[ssh.themes]\nprod = 'unknown'\n").unwrap();
+        app.reload_config();
+        assert_eq!(
+            app.inactive_panes[&prod].ssh_theme.preset,
+            Some(ThemePreset::Dracula)
+        );
+        assert_eq!(
+            app.config.ssh_theme("staging"),
+            Some(ThemePreset::SolarizedDark)
+        );
+
+        app.dispatch_command(Command::PreviousPane);
+        assert_eq!(app.active_runtime_pane, prod);
+        assert_eq!(app.ssh_theme.preset, Some(ThemePreset::Dracula));
+        fs::write(
+            &path,
+            "[theme]\nbackground = '#123456'\n[ssh.themes]\nprod = 'solarized_dark'\n",
+        )
+        .unwrap();
+        app.reload_config();
+        assert_eq!(
+            parse_terminal_output(&mut app.parser, &mut app.terminal, query),
+            solarized
+        );
+        assert!(app.inactive_panes[&staging].ssh_theme.render.is_none());
+        assert!(app.handle_pty_event(PtyWorkerEvent::SshTargetChanged(None)));
+        assert!(app.ssh_theme.render.is_none());
+        assert_eq!(
+            parse_terminal_output(&mut app.parser, &mut app.terminal, b"\x1b]11;?\x07"),
+            [b"\x1b]11;rgb:1212/3434/5656\x07".to_vec()]
+        );
     }
 
     fn parsed_row_text(terminal: &TerminalState, row: usize) -> String {

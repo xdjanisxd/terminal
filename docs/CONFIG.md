@@ -289,6 +289,25 @@ preset = "solarized_light"
 selection_background = "#d6cdb5" # Optional override on top of the preset.
 ```
 
+On Linux, `[ssh.themes]` maps local OpenSSH destination names to built-in
+presets. For example, `ssh prod` can use a different palette from the default
+terminal theme:
+
+```toml
+[ssh.themes]
+prod = "dracula"
+staging = "solarized_dark"
+```
+
+Use the destination name passed to `ssh`, including a `~/.ssh/config` alias.
+Matching ignores ASCII case and a trailing dot. For example, `ssh deploy@prod`
+uses the `prod` entry. While OpenSSH leads the pane's foreground process group,
+that pane uses the mapped palette, including during authentication. The process
+is sampled every 200 ms, so a short SSH invocation can finish before a palette
+change is displayed. The default theme returns when SSH exits or is suspended.
+Resuming it with `fg` reapplies the SSH theme. Entries take effect on the next
+configuration reload. Use a built-in preset identifier from the table below.
+
 Available presets and palette sources:
 
 | Identifier | Name | Palette basis |

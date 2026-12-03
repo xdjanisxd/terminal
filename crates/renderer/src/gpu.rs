@@ -2298,6 +2298,7 @@ mod tests {
                         let panes: Vec<_> = (0..pane_count)
                             .map(|index| crate::PaneRenderInput {
                                 terminal: &terminal,
+                                theme: None,
                                 rect: [index * pane_width, 0, pane_width, size.height()],
                                 focused: index == 0,
                                 scrollbar_hover: None,

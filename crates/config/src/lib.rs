@@ -1,7 +1,11 @@
 //! Typed, validated persistent configuration. Runtime state stays in the app.
 
 use serde::Deserialize;
-use std::{collections::HashSet, fmt, fs, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt, fs,
+    path::Path,
+};
 use terminal_workspace::{LayoutDefinition, Workspace, WorkspaceDefinition};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -532,6 +536,8 @@ pub struct Config {
     pub font: FontConfig,
     pub cursor: CursorConfig,
     pub theme: Theme,
+    /// Theme presets keyed by normalized OpenSSH destination name.
+    pub ssh_themes: HashMap<String, ThemePreset>,
     pub bindings: Vec<Binding>,
     pub workspace: WorkspaceDefinition,
     pub projects: Vec<ProjectRoot>,
@@ -632,6 +638,13 @@ pub struct ProjectRoot {
     pub path: std::path::PathBuf,
 }
 
+fn normalize_ssh_destination(destination: &str) -> String {
+    destination
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -641,6 +654,7 @@ impl Default for Config {
             font: FontConfig::default(),
             cursor: CursorConfig::default(),
             theme: Theme::default(),
+            ssh_themes: HashMap::new(),
             workspace: WorkspaceDefinition::default(),
             projects: Vec::new(),
             bindings: [
@@ -712,6 +726,12 @@ impl Config {
         Self::from_raw(raw)
     }
 
+    pub fn ssh_theme(&self, destination: &str) -> Option<ThemePreset> {
+        self.ssh_themes
+            .get(&normalize_ssh_destination(destination))
+            .copied()
+    }
+
     fn from_raw(raw: RawConfig) -> Result<Self, ConfigError> {
         let mut config = Self::default();
         if let Some(terminal) = raw.terminal {
@@ -752,6 +772,29 @@ impl Config {
                 ));
             }
             config.shell = Some(shell);
+        }
+        if let Some(ssh) = raw.ssh {
+            for (destination, preset) in ssh.themes {
+                let destination = normalize_ssh_destination(&destination);
+                if destination.is_empty()
+                    || destination.contains(['\0', '/', '\\', '@', ' ', '\t', '\n', '\r'])
+                {
+                    return Err(ConfigError(format!(
+                        "ssh.themes: invalid destination {destination:?}"
+                    )));
+                }
+                let preset = ThemePreset::parse(&preset)
+                    .map_err(|reason| ConfigError(format!("ssh.themes.{destination}: {reason}")))?;
+                if config
+                    .ssh_themes
+                    .insert(destination.clone(), preset)
+                    .is_some()
+                {
+                    return Err(ConfigError(format!(
+                        "ssh.themes: duplicate destination after normalization {destination:?}"
+                    )));
+                }
+            }
         }
         if let Some(font) = raw.font {
             if let Some(intensity) = font.bold_intensity {
@@ -999,12 +1042,19 @@ struct RawConfig {
     window: Option<RawWindow>,
     terminal: Option<RawTerminal>,
     shell: Option<ShellConfig>,
+    ssh: Option<RawSsh>,
     font: Option<RawFont>,
     cursor: Option<RawCursor>,
     theme: Option<RawTheme>,
     bindings: Option<Vec<RawBinding>>,
     workspace: Option<WorkspaceDefinition>,
     projects: Option<Vec<ProjectRoot>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct RawSsh {
+    themes: HashMap<String, String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1163,6 +1213,31 @@ mod tests {
         }
     }
     use super::*;
+    #[test]
+    fn ssh_theme_destinations_are_normalized_and_validated() {
+        let config =
+            Config::parse("[ssh.themes]\nPROD = 'dracula'\n'staging.' = 'solarized_dark'").unwrap();
+        assert_eq!(config.ssh_themes.get("prod"), Some(&ThemePreset::Dracula));
+        assert_eq!(
+            config.ssh_themes.get("staging"),
+            Some(&ThemePreset::SolarizedDark)
+        );
+        assert!(Config::default().ssh_themes.is_empty());
+
+        for (source, expected) in [
+            ("[ssh.themes]\nprod = 'unknown'", "ssh.themes.prod"),
+            ("[ssh.themes]\n'bad/name' = 'dracula'", "ssh.themes"),
+            (
+                "[ssh.themes]\nProd = 'dracula'\nprod = 'tokyo_night'",
+                "duplicate destination",
+            ),
+            ("[ssh]\nunknown = true", "unknown"),
+        ] {
+            let error = Config::parse(source).unwrap_err().to_string();
+            assert!(error.contains(expected), "{source}: {error}");
+        }
+    }
+
     #[test]
     fn terminal_cwd_inheritance_defaults_on_and_can_be_disabled() {
         assert!(Config::default().terminal.inherit_cwd);

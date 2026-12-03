@@ -47,6 +47,7 @@ fn worker_forwards_raw_helper_output_and_independent_terminal_events() {
             Some(PtyWorkerEvent::Output(PtyOutput::Eof)) => saw_eof = true,
             Some(PtyWorkerEvent::Output(PtyOutput::Exited(status))) => exited = Some(status),
             Some(PtyWorkerEvent::Error(error)) => panic!("worker reported error: {error:?}"),
+            Some(PtyWorkerEvent::SshTargetChanged(_)) => unreachable!("monitoring is disabled"),
             None => {}
         }
     }
@@ -128,6 +129,7 @@ struct TestState {
     resizes: Vec<PtySize>,
     terminated: usize,
     lifecycle_checks: usize,
+    ssh_target: Option<String>,
 }
 
 impl Default for TestState {
@@ -138,6 +140,7 @@ impl Default for TestState {
             resizes: Vec::new(),
             terminated: 0,
             lifecycle_checks: 0,
+            ssh_target: None,
         }
     }
 }
@@ -169,6 +172,10 @@ impl PtySession for TestSession {
         let mut state = self.state.lock().unwrap();
         state.lifecycle_checks += 1;
         state.lifecycle
+    }
+
+    fn foreground_ssh_target(&self) -> Option<String> {
+        self.state.lock().unwrap().ssh_target.clone()
     }
 
     fn take_output_reader(&mut self) -> Result<Box<dyn PtyOutputReader + Send>, PtyError> {
@@ -214,6 +221,30 @@ fn scripted_worker(
         first_write_gate: None,
     };
     (PtyWorker::start(session).unwrap(), state)
+}
+
+#[test]
+fn worker_reports_ssh_target_changes_only_when_monitoring_is_enabled() {
+    let (mut worker, state) = scripted_worker(PtyLifecycle::Running, []);
+    assert_eq!(
+        worker.recv_timeout(Duration::from_millis(30)).unwrap(),
+        Some(PtyWorkerEvent::Output(PtyOutput::Eof))
+    );
+
+    worker.set_ssh_monitoring(true);
+    state.lock().unwrap().ssh_target = Some("prod".into());
+    assert_eq!(
+        worker.recv_timeout(Duration::from_secs(1)).unwrap(),
+        Some(PtyWorkerEvent::SshTargetChanged(Some("prod".into())))
+    );
+
+    state.lock().unwrap().ssh_target = None;
+    assert_eq!(
+        worker.recv_timeout(Duration::from_secs(1)).unwrap(),
+        Some(PtyWorkerEvent::SshTargetChanged(None))
+    );
+    worker.terminate().unwrap();
+    worker.join().unwrap();
 }
 
 #[test]
@@ -272,6 +303,7 @@ fn exited_child_output_is_drained_across_reads_before_eof() {
                 assert_eq!(status, PtyExitStatus::code(23));
                 saw_exit = true;
             }
+            Some(PtyWorkerEvent::SshTargetChanged(_)) => unreachable!("monitoring is disabled"),
             Some(event) => panic!("unexpected event before final read: {event:?}"),
             None => {}
         }
@@ -314,6 +346,7 @@ fn bounded_event_queue_backpressures_without_dropping_terminal_events() {
                 exit_count += 1;
             }
             Some(PtyWorkerEvent::Error(error)) => panic!("unexpected worker error: {error:?}"),
+            Some(PtyWorkerEvent::SshTargetChanged(_)) => unreachable!("monitoring is disabled"),
             None if eof_count == 1 && exit_count == 1 => break,
             None => {}
         }
@@ -427,6 +460,7 @@ fn explicit_termination_emits_each_terminal_event_once_and_join_rejects_later_co
             Some(PtyWorkerEvent::Output(PtyOutput::Exited(_))) => exit_count += 1,
             Some(PtyWorkerEvent::Output(PtyOutput::Bytes(_))) => {}
             Some(PtyWorkerEvent::Error(error)) => panic!("unexpected worker error: {error:?}"),
+            Some(PtyWorkerEvent::SshTargetChanged(_)) => unreachable!("monitoring is disabled"),
             None => {}
         }
     }

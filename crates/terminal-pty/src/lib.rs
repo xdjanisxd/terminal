@@ -13,11 +13,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "linux")]
+mod linux_ssh;
 mod throughput;
 #[cfg(unix)]
 mod unix_io;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 pub use throughput::PtyThroughputStats;
 
 use portable_pty::{CommandBuilder, MasterPty, PtyPair, PtySystem};
@@ -230,6 +232,11 @@ pub trait PtySession {
     /// Foreground ownership can change between the check and the write.
     fn write_when_child_foreground(&mut self, _bytes: &[u8]) -> Result<(), PtyError> {
         Err(PtyError::ForegroundUnavailable)
+    }
+
+    /// Returns the SSH destination when an SSH process owns the foreground PTY.
+    fn foreground_ssh_target(&self) -> Option<String> {
+        None
     }
 
     fn resize(&mut self, size: PtySize) -> Result<(), PtyError>;
@@ -469,6 +476,23 @@ impl PtySession for PortablePtySession {
 
     fn lifecycle(&self) -> PtyLifecycle {
         self.refresh_lifecycle()
+    }
+
+    fn foreground_ssh_target(&self) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        {
+            let foreground_group = self
+                .master
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_ref()?
+                .process_group_leader()?;
+            linux_ssh::target(u32::try_from(foreground_group).ok()?)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
     }
 
     fn take_output_reader(&mut self) -> Result<Box<dyn PtyOutputReader + Send>, PtyError> {
@@ -722,6 +746,7 @@ pub const PTY_EVENT_CAPACITY: usize = 8;
 /// Largest raw output payload placed in one event. Reads remain arbitrary chunks.
 pub const PTY_READ_CHUNK_SIZE: usize = 1024;
 const LIFECYCLE_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const SSH_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Owned operations accepted by a PTY worker.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -742,6 +767,8 @@ pub enum PtyCommand {
 pub enum PtyWorkerEvent {
     Output(PtyOutput),
     Error(PtyWorkerError),
+    /// The foreground SSH destination changed. `None` means SSH left the foreground.
+    SshTargetChanged(Option<String>),
 }
 
 /// Project-owned worker failures; channel and backend implementation errors stay hidden.
@@ -773,6 +800,12 @@ pub struct PtyWorker {
     join: Option<JoinHandle<()>>,
     io_cancellation: Option<Box<dyn PtyIoCancellation>>,
     shutdown_requested: Arc<AtomicBool>,
+    ssh_monitoring: Arc<AtomicBool>,
+}
+
+struct SessionEvents {
+    notifier: Arc<dyn Fn() + Send + Sync>,
+    ssh_monitoring: Arc<AtomicBool>,
 }
 
 impl PtyWorker {
@@ -815,12 +848,14 @@ impl PtyWorker {
         let (reader_done_sender, reader_done_receiver) = mpsc::sync_channel(1);
         let receiver_disconnected = Arc::new(AtomicBool::new(false));
         let reader_failed = Arc::new(AtomicBool::new(false));
+        let ssh_monitoring = Arc::new(AtomicBool::new(false));
         let notifier: Arc<dyn Fn() + Send + Sync> = Arc::new(notifier);
         let reader_events = event_sender.clone();
         let reader_disconnected = Arc::clone(&receiver_disconnected);
         let shutdown_requested = Arc::clone(&receiver_disconnected);
         let reader_failed_flag = Arc::clone(&reader_failed);
         let reader_notifier = Arc::clone(&notifier);
+        let session_ssh_monitoring = Arc::clone(&ssh_monitoring);
 
         let join = thread::spawn(move || {
             let reader_join = thread::spawn(move || {
@@ -841,7 +876,10 @@ impl PtyWorker {
                 reader_done_receiver,
                 receiver_disconnected,
                 reader_failed,
-                notifier,
+                SessionEvents {
+                    notifier,
+                    ssh_monitoring: session_ssh_monitoring,
+                },
             );
             let _ = reader_join.join();
         });
@@ -853,7 +891,13 @@ impl PtyWorker {
             join: Some(join),
             io_cancellation,
             shutdown_requested,
+            ssh_monitoring,
         })
+    }
+
+    /// Enables low-rate Linux foreground SSH destination monitoring.
+    pub fn set_ssh_monitoring(&self, enabled: bool) {
+        self.ssh_monitoring.store(enabled, Ordering::Release);
     }
 
     pub fn write(&self, bytes: Vec<u8>) -> Result<(), PtyWorkerError> {
@@ -1018,14 +1062,17 @@ fn run_session<S>(
     reader_done: Receiver<()>,
     receiver_disconnected: Arc<AtomicBool>,
     reader_failed: Arc<AtomicBool>,
-    notifier: Arc<dyn Fn() + Send + Sync>,
+    session_events: SessionEvents,
 ) where
     S: PtySession,
 {
+    let notifier = &session_events.notifier;
     let mut command_channel_closed = false;
     let mut termination_requested = false;
     let mut exited_emitted = false;
     let mut reader_finished = false;
+    let mut ssh_target = None;
+    let mut ssh_next_check = None;
 
     loop {
         if receiver_disconnected.load(Ordering::Acquire)
@@ -1037,7 +1084,7 @@ fn run_session<S>(
                 &events,
                 &receiver_disconnected,
                 &mut termination_requested,
-                &notifier,
+                notifier,
             );
         }
 
@@ -1048,10 +1095,35 @@ fn run_session<S>(
                 &events,
                 &receiver_disconnected,
                 &mut termination_requested,
-                &notifier,
+                notifier,
             ),
             Err(RecvTimeoutError::Disconnected) => command_channel_closed = true,
             Err(RecvTimeoutError::Timeout) => {}
+        }
+
+        let monitoring = session_events.ssh_monitoring.load(Ordering::Acquire);
+        let new_ssh_target = if monitoring {
+            let now = Instant::now();
+            if ssh_next_check.is_none_or(|deadline| now >= deadline) {
+                ssh_next_check = Some(now + SSH_POLL_INTERVAL);
+                Some(session.foreground_ssh_target())
+            } else {
+                None
+            }
+        } else {
+            ssh_next_check = None;
+            Some(None)
+        };
+        if let Some(target) = new_ssh_target
+            && target != ssh_target
+        {
+            ssh_target.clone_from(&target);
+            let _ = send_event(
+                &events,
+                PtyWorkerEvent::SshTargetChanged(target),
+                &receiver_disconnected,
+                notifier,
+            );
         }
 
         match reader_done.try_recv() {
@@ -1065,14 +1137,14 @@ fn run_session<S>(
                     &events,
                     PtyWorkerEvent::Output(PtyOutput::Exited(status)),
                     &receiver_disconnected,
-                    &notifier,
+                    notifier,
                 ) {
                     request_termination(
                         session,
                         &events,
                         &receiver_disconnected,
                         &mut termination_requested,
-                        &notifier,
+                        notifier,
                     );
                 }
                 exited_emitted = true;
