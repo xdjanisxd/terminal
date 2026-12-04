@@ -3202,13 +3202,11 @@ impl Application {
             if matches!(event, PtyWorkerEvent::Output(PtyOutput::Exited(_))) {
                 self.exited_panes.insert(pane_id);
             }
-            let published = self
-                .inactive_panes
-                .get_mut(&pane_id)
-                .is_some_and(|runtime| handle_background_pty_event(pane_id, runtime, event));
-            if published {
-                visible_output |= is_visible;
-                if !is_visible {
+            if let Some(runtime) = self.inactive_panes.get_mut(&pane_id) {
+                let previous_content = runtime.parser.content_version();
+                let published = handle_background_pty_event(pane_id, runtime, event);
+                visible_output |= is_visible && published;
+                if !is_visible && runtime.parser.content_version() != previous_content {
                     background_output.insert(pane_id);
                 }
             }
@@ -3389,12 +3387,13 @@ impl Application {
         let visible = self.workspace.active_tab().panes();
         let mut background_output = Vec::new();
         for (&pane_id, runtime) in &mut self.inactive_panes {
+            let previous_content = runtime.parser.content_version();
             if expire_terminal_output(&mut runtime.parser, &mut runtime.terminal, now) {
                 let replies = take_terminal_replies(&mut runtime.terminal);
                 finish_background_pty_output(pane_id, runtime, &[], replies);
                 if visible.iter().any(|pane| pane.id == pane_id) {
                     visible_output = true;
-                } else {
+                } else if runtime.parser.content_version() != previous_content {
                     background_output.push(pane_id);
                 }
             }
@@ -9184,6 +9183,48 @@ mod tests {
         assert!(!app.unseen_tab_activity.contains(&first_tab));
         app.record_background_output(first_pane);
         app.handle_pty_event(PtyWorkerEvent::Output(PtyOutput::Bytes(b"active".to_vec())));
+        assert!(app.unseen_tab_activity.is_empty());
+    }
+
+    #[test]
+    fn synchronized_background_control_sequences_do_not_mark_tabs() {
+        let mut app = Application::default();
+        app.dispatch_command(Command::NewTab);
+        let second = app.workspace.active_pane();
+        app.dispatch_command(Command::NewTab);
+        let third = app.workspace.active_pane();
+        app.dispatch_palette_action(PaletteAction::SwitchTab(0));
+
+        let update = |app: &mut Application, pane, output: &[u8]| {
+            let runtime = app.inactive_panes.get_mut(&pane).unwrap();
+            let bytes = [b"\x1b[?2026h".as_slice(), output].concat();
+            assert!(!super::handle_background_pty_event(
+                pane,
+                runtime,
+                PtyWorkerEvent::Output(PtyOutput::Bytes(bytes)),
+            ));
+        };
+        update(&mut app, second, b"\x1b[5n\x1b[?2004h\x1b[0m");
+        update(&mut app, third, b"\x1b]2;SSH\x07\x1b[6n");
+        let deadline = app
+            .inactive_panes
+            .values()
+            .filter_map(|runtime| runtime.parser.synchronized_update_deadline())
+            .max()
+            .unwrap();
+        assert!(!app.expire_synchronized_updates(deadline, false));
+        app.dispatch_command(Command::OpenTabPicker);
+        assert_eq!(app.tab_picker_panel().unwrap().accent_columns, [None; 3]);
+        assert_eq!(app.tick_tab_activity(deadline), None);
+
+        update(&mut app, third, b"\x1b[0mremote output");
+        let deadline = app.synchronized_update_deadline().unwrap();
+        assert!(!app.expire_synchronized_updates(deadline, false));
+        assert_eq!(
+            app.tab_picker_panel().unwrap().accent_columns,
+            [None, None, Some(0)]
+        );
+        app.dispatch_palette_action(PaletteAction::SwitchTab(2));
         assert!(app.unseen_tab_activity.is_empty());
     }
 

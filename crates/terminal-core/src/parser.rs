@@ -111,6 +111,7 @@ pub struct TerminalParser {
     pending_color_query: Option<ColorQuery>,
     synchronized_update: Option<SynchronizedUpdate>,
     output_version: u64,
+    content_version: u64,
 }
 
 impl TerminalParser {
@@ -121,6 +122,7 @@ impl TerminalParser {
             pending_color_query: None,
             synchronized_update: None,
             output_version: 0,
+            content_version: 0,
         }
     }
 
@@ -132,6 +134,12 @@ impl TerminalParser {
     /// Changes when output has been dispatched to the terminal model.
     pub fn output_version(&self) -> u64 {
         self.output_version
+    }
+
+    /// Changes when published output prints, advances a line, or applies a
+    /// screen or scrollback operation. Queries and metadata do not count.
+    pub fn content_version(&self) -> u64 {
+        self.content_version
     }
 
     /// Returns the current deadline for publishing buffered output without more input.
@@ -243,6 +251,7 @@ impl TerminalParser {
     ) -> Result<(usize, bool), TerminalParserError> {
         let mut performer =
             SemanticPerformer::new(terminal, self.osc52_policy, &mut self.pending_color_query);
+        let mut result = Ok((bytes.len(), false));
 
         for (index, byte) in bytes.iter().enumerate() {
             if let Some(query) = performer.pending_color_query.as_ref() {
@@ -258,16 +267,14 @@ impl TerminalParser {
                 .advance_until_terminated(&mut performer, std::slice::from_ref(byte));
 
             if performer.semantic_error.is_some() || (stop_on_begin && performer.begin_update) {
-                self.output_version = self
-                    .output_version
-                    .wrapping_add(u64::from(performer.published_output));
-                return match performer.semantic_error {
+                result = match performer.semantic_error {
                     Some(semantic_error) => Err(TerminalParserError {
                         bytes_consumed: index + consumed,
                         semantic_error,
                     }),
                     None => Ok((index + consumed, true)),
                 };
+                break;
             }
 
             debug_assert_eq!(consumed, 1);
@@ -276,7 +283,10 @@ impl TerminalParser {
         self.output_version = self
             .output_version
             .wrapping_add(u64::from(performer.published_output));
-        Ok((bytes.len(), false))
+        self.content_version = self
+            .content_version
+            .wrapping_add(u64::from(performer.published_content));
+        result
     }
 }
 
@@ -389,6 +399,7 @@ struct SemanticPerformer<'a> {
     dispatch_byte: u8,
     begin_update: bool,
     published_output: bool,
+    published_content: bool,
 }
 
 impl<'a> SemanticPerformer<'a> {
@@ -405,6 +416,7 @@ impl<'a> SemanticPerformer<'a> {
             dispatch_byte: 0,
             begin_update: false,
             published_output: false,
+            published_content: false,
         }
     }
 
@@ -440,13 +452,17 @@ impl<'a> SemanticPerformer<'a> {
                     self.terminal.set_cursor_key_mode(cursor_keys);
                 }
                 (true, ALTERNATE_SCREEN_MODE) => {
+                    let previous_screen = self.terminal.active_screen();
                     if enabled {
                         self.terminal.switch_to_alternate_screen();
                     } else {
                         self.terminal.switch_to_primary_screen();
                     }
+                    self.published_content |= previous_screen != self.terminal.active_screen();
                 }
                 (true, ALTERNATE_SCREEN_CLEAR_MODE) => {
+                    self.published_content |=
+                        enabled || self.terminal.active_screen() == crate::ScreenKind::Alternate;
                     if enabled {
                         self.terminal.enter_alternate_screen_1047();
                     } else {
@@ -454,11 +470,13 @@ impl<'a> SemanticPerformer<'a> {
                     }
                 }
                 (true, ALTERNATE_SCREEN_SAVE_RESTORE_MODE) => {
+                    let previous_screen = self.terminal.active_screen();
                     if enabled {
                         self.terminal.enter_alternate_screen_1049();
                     } else {
                         self.terminal.leave_alternate_screen_1049();
                     }
+                    self.published_content |= previous_screen != self.terminal.active_screen();
                 }
                 (false, INSERT_REPLACE_MODE) => {
                     let insertion = if enabled {
@@ -832,6 +850,7 @@ impl vte::Perform for SemanticPerformer<'_> {
         if self.semantic_error.is_none() {
             self.published_output = true;
             self.semantic_error = self.terminal.print_character(character).err();
+            self.published_content |= self.semantic_error.is_none();
         }
     }
 
@@ -844,7 +863,10 @@ impl vte::Perform for SemanticPerformer<'_> {
         match byte {
             0x08 => self.terminal.backspace(),
             0x09 => self.terminal.horizontal_tab(),
-            0x0A..=0x0C => self.terminal.line_feed(),
+            0x0A..=0x0C => {
+                self.published_content = true;
+                self.terminal.line_feed();
+            }
             0x0D => self.terminal.carriage_return(),
             0x0E => self.terminal.invoke_character_set(true),
             0x0F => self.terminal.invoke_character_set(false),
@@ -867,6 +889,7 @@ impl vte::Perform for SemanticPerformer<'_> {
             return;
         }
 
+        self.published_content |= matches!(byte, b'c' | b'D' | b'E' | b'M');
         match byte {
             b'7' => self.terminal.save_cursor(),
             b'8' => self.terminal.restore_cursor(),
@@ -1040,6 +1063,7 @@ impl vte::Perform for SemanticPerformer<'_> {
         }
 
         if action == 'J' && count == 1 && values[0] == 3 {
+            self.published_content = true;
             self.terminal.erase_scrollback();
             return;
         }
@@ -1056,21 +1080,25 @@ impl vte::Perform for SemanticPerformer<'_> {
         }
 
         if action == '@' && count <= 1 {
+            self.published_content = true;
             self.terminal.insert_characters(default_one(values[0]));
             return;
         }
 
         if action == 'P' && count <= 1 {
+            self.published_content = true;
             self.terminal.delete_characters(default_one(values[0]));
             return;
         }
 
         if action == 'X' && count <= 1 {
+            self.published_content = true;
             self.terminal.erase_characters(default_one(values[0]));
             return;
         }
 
         if matches!(action, 'L' | 'M') && count <= 1 {
+            self.published_content = true;
             let rows = default_one(values[0]);
             if action == 'L' {
                 self.terminal.insert_lines(rows);
@@ -1081,6 +1109,7 @@ impl vte::Perform for SemanticPerformer<'_> {
         }
 
         if matches!(action, 'S' | 'T') && count <= 1 {
+            self.published_content = true;
             let rows = default_one(values[0]);
             if action == 'S' {
                 self.terminal.scroll_up(rows);
@@ -1128,6 +1157,7 @@ impl vte::Perform for SemanticPerformer<'_> {
             _ => None,
         };
         if let Some(direction) = direction {
+            self.published_content = true;
             let region = if action == 'J' {
                 EraseRegion::Display
             } else {
@@ -1182,21 +1212,56 @@ mod synchronized_update_tests {
     }
 
     #[test]
+    fn content_version_ignores_terminal_queries_and_metadata() {
+        let mut parser = TerminalParser::new();
+        let mut terminal = terminal();
+        let output_version = parser.output_version();
+        let content_version = parser.content_version();
+
+        for chunk in [
+            b"\x1b[6".as_slice(),
+            b"n\x1b]10;?\x1b",
+            b"\\\x1b]2;SSH\x07\x1b]133;A\x07",
+            b"\r\x1b[1A\x1b[?25l\x1b[?2004h\x1b[0m",
+        ] {
+            parser.advance(&mut terminal, chunk).unwrap();
+            assert_eq!(parser.content_version(), content_version);
+        }
+        assert_ne!(parser.output_version(), output_version);
+        assert_eq!(terminal.shell_title(), Some("SSH"));
+        assert_eq!(terminal.pending_reply_count(), 2);
+
+        for bytes in [
+            b"output".as_slice(),
+            b"\x1b[2J",
+            b"\x1b[?1049h",
+            b"\x1b[?1049l",
+        ] {
+            let previous = parser.content_version();
+            parser.advance(&mut terminal, bytes).unwrap();
+            assert_ne!(parser.content_version(), previous);
+        }
+    }
+
+    #[test]
     fn synchronized_update_publishes_only_after_split_end() {
         let mut parser = TerminalParser::new();
         let mut terminal = terminal();
         let now = Instant::now();
         parser.advance_at(&mut terminal, b"old", now).unwrap();
         let version = parser.output_version();
+        let content_version = parser.content_version();
         let input = [BEGIN, "\r界B\x1b[5n".as_bytes(), END].concat();
         for byte in &input[..input.len() - 1] {
             parser.advance_at(&mut terminal, &[*byte], now).unwrap();
             assert_eq!(parser.output_version(), version);
+            assert_eq!(parser.content_version(), content_version);
             assert_eq!(text(&terminal, 3), "old");
             assert_eq!(terminal.take_reply(), None);
         }
         parser.advance_at(&mut terminal, b"l", now).unwrap();
         assert_ne!(parser.output_version(), version);
+        assert_ne!(parser.content_version(), content_version);
         assert_eq!(text(&terminal, 3), "界 B");
         assert_eq!(
             terminal.take_reply(),

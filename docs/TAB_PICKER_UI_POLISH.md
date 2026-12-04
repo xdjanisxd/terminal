@@ -20,6 +20,10 @@ title resolution, activity tracking, tab actions, and selection stay in the app;
 the renderer owns only presentation. No framework or dependency was added.
 Command Palette styling and unrelated overlays remain unchanged.
 
+The activity indicator tracks background terminal content. Terminal queries,
+shell metadata, and input mode changes alone leave the indicator idle.
+Selecting a tab clears its unseen-output indicator.
+
 Both panels share modal input cleanup and mouse guards: opening releases tracked
 terminal mouse presses and cancels selection/scrollbar drags; content pointer
 events cannot change terminal selection, scrollback, or pane focus while open.
