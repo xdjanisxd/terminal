@@ -105,6 +105,8 @@ fn delete_home_and_end_use_conventional_sequences_in_both_cursor_modes() {
     assert_eq!(encode_editing_key(normal, EditingKey::Delete), b"\x1b[3~");
     assert_eq!(encode_editing_key(normal, EditingKey::Home), b"\x1b[H");
     assert_eq!(encode_editing_key(normal, EditingKey::End), b"\x1b[F");
+    assert_eq!(encode_editing_key(normal, EditingKey::PageUp), b"\x1b[5~");
+    assert_eq!(encode_editing_key(normal, EditingKey::PageDown), b"\x1b[6~");
 
     assert!(parser.advance(&mut terminal, b"\x1b[?1h").is_ok());
     let application = *terminal.input_modes();

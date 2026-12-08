@@ -127,8 +127,8 @@ These are the bindings in `terminal-config` on this branch. Commands without a d
 | `Ctrl+Shift+C` | `copy` | Copy the selection. |
 | `Ctrl+Shift+V` | `paste` | Paste from the clipboard. |
 | `Shift+Insert` (Linux) | `paste` | Paste from the clipboard. |
-| `PageUp` | `page_up` | Scroll one page up. |
-| `PageDown` | `page_down` | Scroll one page down. |
+| `PageUp` | `page_up` | Scroll one page up on the primary screen. |
+| `PageDown` | `page_down` | Scroll one page down on the primary screen. |
 | `Ctrl+=` | `increase_font_size` | Increase font size. |
 | `Ctrl+Shift+=` | `increase_font_size` | Increase font size. |
 | `Ctrl+-` | `decrease_font_size` | Decrease font size. |

@@ -117,12 +117,12 @@ command = "paste"
 # key = "Shift+Insert"
 # command = "paste"
 
-# Scroll local scrollback up one page.
+# Scroll local history up one page on the primary screen.
 [[bindings]]
 key = "PageUp"
 command = "page_up"
 
-# Scroll local scrollback down one page.
+# Scroll local history down one page on the primary screen.
 [[bindings]]
 key = "PageDown"
 command = "page_down"

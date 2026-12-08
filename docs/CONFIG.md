@@ -417,6 +417,9 @@ default binding with a short comment. The command palette also lists app
 commands and project actions. `rename_tab` prompts for a local title;
 palette and prompt input do not reach the PTY.
 
+The `page_up` and `page_down` shortcuts scroll local history on the primary
+screen. On the alternate screen, application input takes over those shortcuts.
+
 `toggle_copy_mode` defaults to `Ctrl+Shift+X` and is available as **Copy Mode**
 in the command palette. If you use an explicit binding list, add this action
 to assign a shortcut. See [the Copy Mode controls](../README.md#default-keyboard-shortcuts).

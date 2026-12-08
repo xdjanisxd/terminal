@@ -16,6 +16,8 @@ pub enum EditingKey {
     Delete,
     Home,
     End,
+    PageUp,
+    PageDown,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -75,6 +77,8 @@ pub fn encode_editing_key(_modes: InputModes, key: EditingKey) -> &'static [u8] 
         EditingKey::Delete => b"\x1b[3~",
         EditingKey::Home => b"\x1b[H",
         EditingKey::End => b"\x1b[F",
+        EditingKey::PageUp => b"\x1b[5~",
+        EditingKey::PageDown => b"\x1b[6~",
     }
 }
 
@@ -114,10 +118,16 @@ pub fn encode_modified_cursor_key(modes: InputModes, key: CursorKey, modifier: u
 }
 
 pub fn encode_modified_editing_key(modes: InputModes, key: EditingKey, modifier: u8) -> Vec<u8> {
-    if modifier == 1 || key != EditingKey::Delete {
+    if modifier == 1 {
         return encode_editing_key(modes, key).to_vec();
     }
-    format!("\x1b[3;{modifier}~").into_bytes()
+    let number = match key {
+        EditingKey::Delete => 3,
+        EditingKey::PageUp => 5,
+        EditingKey::PageDown => 6,
+        EditingKey::Home | EditingKey::End => return encode_editing_key(modes, key).to_vec(),
+    };
+    format!("\x1b[{number};{modifier}~").into_bytes()
 }
 
 pub fn encode_focus(modes: InputModes, focused: bool) -> Option<&'static [u8]> {

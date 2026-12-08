@@ -2216,7 +2216,9 @@ impl Application {
                 Command::OpenUrlHints | Command::OpenFileHints => {
                     url_hints::enabled(&self.terminal)
                 }
-                Command::ToggleCopyMode => self.terminal.active_screen() == ScreenKind::Primary,
+                Command::PageUp | Command::PageDown | Command::ToggleCopyMode => {
+                    self.terminal.active_screen() == ScreenKind::Primary
+                }
                 _ => true,
             }
         })
@@ -4624,12 +4626,16 @@ fn editing_key_from_event(key: &Key, physical_key: PhysicalKey) -> Option<Editin
         Key::Named(NamedKey::Delete) => Some(EditingKey::Delete),
         Key::Named(NamedKey::Home) => Some(EditingKey::Home),
         Key::Named(NamedKey::End) => Some(EditingKey::End),
+        Key::Named(NamedKey::PageUp) => Some(EditingKey::PageUp),
+        Key::Named(NamedKey::PageDown) => Some(EditingKey::PageDown),
         _ => None,
     };
     logical.or(match physical_key {
         PhysicalKey::Code(KeyCode::Delete) => Some(EditingKey::Delete),
         PhysicalKey::Code(KeyCode::Home) => Some(EditingKey::Home),
         PhysicalKey::Code(KeyCode::End) => Some(EditingKey::End),
+        PhysicalKey::Code(KeyCode::PageUp) => Some(EditingKey::PageUp),
+        PhysicalKey::Code(KeyCode::PageDown) => Some(EditingKey::PageDown),
         _ => None,
     })
 }
@@ -8520,24 +8526,55 @@ mod tests {
     }
 
     #[test]
-    fn page_navigation_is_app_local_and_not_basic_pty_input() {
-        assert_eq!(
-            configured_command(
-                &Config::default(),
-                PhysicalKey::Code(KeyCode::PageUp),
-                ModifiersState::empty()
-            ),
-            Some(Command::PageUp)
-        );
-        assert_eq!(
-            configured_command(
-                &Config::default(),
-                PhysicalKey::Code(KeyCode::PageDown),
-                ModifiersState::empty()
-            ),
-            Some(Command::PageDown)
-        );
-        assert_eq!(basic_key_input(None, None), None);
+    fn page_navigation_bindings_yield_to_alternate_screen_input() {
+        let explicit_config = Config::parse(
+            "[[bindings]]\nkey = 'PageUp'\ncommand = 'page_up'\n\
+             [[bindings]]\nkey = 'PageDown'\ncommand = 'page_down'",
+        )
+        .unwrap();
+        for config in [Config::default(), explicit_config] {
+            let mut app = Application {
+                config,
+                ..Application::default()
+            };
+            for (named, code, command, expected) in [
+                (
+                    NamedKey::PageUp,
+                    KeyCode::PageUp,
+                    Command::PageUp,
+                    b"\x1b[5~",
+                ),
+                (
+                    NamedKey::PageDown,
+                    KeyCode::PageDown,
+                    Command::PageDown,
+                    b"\x1b[6~",
+                ),
+            ] {
+                let physical = PhysicalKey::Code(code);
+                assert_eq!(app.terminal_command(physical), Some(command));
+
+                app.parser
+                    .advance(&mut app.terminal, b"\x1b[?1049h")
+                    .unwrap();
+                assert_eq!(app.terminal_command(physical), None);
+                let key = editing_key_from_event(&Key::Named(named), physical).unwrap();
+                assert_eq!(
+                    super::terminal_editing_key_input(
+                        app.terminal.active_screen(),
+                        *app.terminal.input_modes(),
+                        key,
+                        ModifiersState::empty(),
+                    ),
+                    expected
+                );
+
+                app.parser
+                    .advance(&mut app.terminal, b"\x1b[?1049l")
+                    .unwrap();
+                assert_eq!(app.terminal_command(physical), Some(command));
+            }
+        }
     }
 
     #[test]
