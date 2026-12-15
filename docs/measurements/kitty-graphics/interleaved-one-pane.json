@@ -1,0 +1,254 @@
+{
+  "measured_utc": "2026-12-15T13:18:10Z",
+  "host": "Linux-6.12.121+deb13-amd64-x86_64-with-glibc2.41",
+  "cpu_model": "12th Gen Intel(R) Core(TM) i5-1250P",
+  "seconds_per_idle_sample": 5,
+  "samples": [
+    {
+      "scenario": "panes",
+      "count": 1,
+      "sample": "baseline-1",
+      "idle_seconds": 5,
+      "close_to_exit_ms": 73.22463500895537,
+      "load_average_before": [
+        1.37548828125,
+        3.578125,
+        2.88623046875
+      ],
+      "startup_milestones_ms_from_process_start": {
+        "first-frame-presented": [
+          216.433
+        ],
+        "pty-spawn-complete": [
+          218.741
+        ],
+        "first-shell-text-processed": [
+          220.859
+        ],
+        "first-shell-output-rendered": [
+          234.062
+        ]
+      },
+      "idle_cpu_percent_median": 0.0,
+      "idle_cpu_percent_p95": 1.9987524546715068,
+      "idle_rss_kib_median": 90052.0,
+      "idle_rss_kib_p95": 90052,
+      "idle_rss_kib_range": [
+        90052,
+        90052
+      ],
+      "sample_count": 10,
+      "load_average_after": [
+        1.16357421875,
+        3.4599609375,
+        2.85498046875
+      ],
+      "build": "baseline"
+    },
+    {
+      "scenario": "panes",
+      "count": 1,
+      "sample": "candidate-2",
+      "idle_seconds": 5,
+      "close_to_exit_ms": 74.22484199923929,
+      "load_average_before": [
+        1.16357421875,
+        3.4599609375,
+        2.85498046875
+      ],
+      "startup_milestones_ms_from_process_start": {
+        "first-frame-presented": [
+          200.982
+        ],
+        "pty-spawn-complete": [
+          202.672
+        ],
+        "first-shell-text-processed": [
+          204.574
+        ],
+        "first-shell-output-rendered": [
+          207.535
+        ]
+      },
+      "idle_cpu_percent_median": 0.0,
+      "idle_cpu_percent_p95": 1.9976834542667146,
+      "idle_rss_kib_median": 93632.0,
+      "idle_rss_kib_p95": 93632,
+      "idle_rss_kib_range": [
+        93632,
+        93632
+      ],
+      "sample_count": 10,
+      "load_average_after": [
+        1.23095703125,
+        3.435546875,
+        2.85009765625
+      ],
+      "build": "candidate"
+    },
+    {
+      "scenario": "panes",
+      "count": 1,
+      "sample": "candidate-3",
+      "idle_seconds": 5,
+      "close_to_exit_ms": 72.90213499800302,
+      "load_average_before": [
+        1.23095703125,
+        3.435546875,
+        2.85009765625
+      ],
+      "startup_milestones_ms_from_process_start": {
+        "first-frame-presented": [
+          241.102
+        ],
+        "pty-spawn-complete": [
+          242.92
+        ],
+        "first-shell-text-processed": [
+          245.073
+        ],
+        "first-shell-output-rendered": [
+          249.979
+        ]
+      },
+      "idle_cpu_percent_median": 0.0,
+      "idle_cpu_percent_p95": 2.0116722453706264,
+      "idle_rss_kib_median": 93604.0,
+      "idle_rss_kib_p95": 93604,
+      "idle_rss_kib_range": [
+        93604,
+        93604
+      ],
+      "sample_count": 10,
+      "load_average_after": [
+        1.04150390625,
+        3.322265625,
+        2.81884765625
+      ],
+      "build": "candidate"
+    },
+    {
+      "scenario": "panes",
+      "count": 1,
+      "sample": "baseline-4",
+      "idle_seconds": 5,
+      "close_to_exit_ms": 73.64383200183511,
+      "load_average_before": [
+        1.04150390625,
+        3.322265625,
+        2.81884765625
+      ],
+      "startup_milestones_ms_from_process_start": {
+        "first-frame-presented": [
+          210.799
+        ],
+        "pty-spawn-complete": [
+          212.678
+        ],
+        "first-shell-text-processed": [
+          214.466
+        ],
+        "first-shell-output-rendered": [
+          217.746
+        ]
+      },
+      "idle_cpu_percent_median": 0.0,
+      "idle_cpu_percent_p95": 1.9981822096784743,
+      "idle_rss_kib_median": 90356.0,
+      "idle_rss_kib_p95": 90356,
+      "idle_rss_kib_range": [
+        90356,
+        90356
+      ],
+      "sample_count": 10,
+      "load_average_after": [
+        0.9580078125,
+        3.26708984375,
+        2.80322265625
+      ],
+      "build": "baseline"
+    },
+    {
+      "scenario": "panes",
+      "count": 1,
+      "sample": "baseline-5",
+      "idle_seconds": 5,
+      "close_to_exit_ms": 73.7491400068393,
+      "load_average_before": [
+        0.9580078125,
+        3.26708984375,
+        2.80322265625
+      ],
+      "startup_milestones_ms_from_process_start": {
+        "first-frame-presented": [
+          208.826
+        ],
+        "pty-spawn-complete": [
+          210.734
+        ],
+        "first-shell-text-processed": [
+          212.55
+        ],
+        "first-shell-output-rendered": [
+          223.329
+        ]
+      },
+      "idle_cpu_percent_median": 0.0,
+      "idle_cpu_percent_p95": 2.012229509970352,
+      "idle_rss_kib_median": 90220.0,
+      "idle_rss_kib_p95": 90220,
+      "idle_rss_kib_range": [
+        90220,
+        90220
+      ],
+      "sample_count": 10,
+      "load_average_after": [
+        1.130859375,
+        3.2255859375,
+        2.794921875
+      ],
+      "build": "baseline"
+    },
+    {
+      "scenario": "panes",
+      "count": 1,
+      "sample": "candidate-6",
+      "idle_seconds": 5,
+      "close_to_exit_ms": 74.12874400324654,
+      "load_average_before": [
+        1.130859375,
+        3.2255859375,
+        2.794921875
+      ],
+      "startup_milestones_ms_from_process_start": {
+        "first-frame-presented": [
+          219.016
+        ],
+        "pty-spawn-complete": [
+          220.925
+        ],
+        "first-shell-text-processed": [
+          222.926
+        ],
+        "first-shell-output-rendered": [
+          227.246
+        ]
+      },
+      "idle_cpu_percent_median": 0.0,
+      "idle_cpu_percent_p95": 1.9988701426143174,
+      "idle_rss_kib_median": 93588.0,
+      "idle_rss_kib_p95": 93588,
+      "idle_rss_kib_range": [
+        93588,
+        93588
+      ],
+      "sample_count": 10,
+      "load_average_after": [
+        1.1201171875,
+        3.1884765625,
+        2.78515625
+      ],
+      "build": "candidate"
+    }
+  ]
+}

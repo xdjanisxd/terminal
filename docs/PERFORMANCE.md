@@ -24,6 +24,10 @@ Warm instance-generation CPU medians improved 16–47%; GPU execution and
 input-to-present latency were not measured. Raw samples, reproduction tools,
 validation boundaries and Linux/Windows acceptance checks accompany the report.
 
+The [Kitty Graphics](KITTY_GRAPHICS.md) document describes the static direct
+image subset and includes a Linux release startup/idle comparison between a
+clean baseline and the implementation.
+
 ## Initial goals
 
 - Cold startup ideally below 100 ms where practical; below 150 ms is initially acceptable

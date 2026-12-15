@@ -1,0 +1,386 @@
+{
+  "measured_utc": "2026-12-15T13:15:50Z",
+  "host": "Linux-6.12.121+deb13-amd64-x86_64-with-glibc2.41",
+  "cpu_model": "12th Gen Intel(R) Core(TM) i5-1250P",
+  "runs": 3,
+  "seconds_per_idle_sample": 5,
+  "binary": "/tmp/kgp-candidate-final-target/release/terminal",
+  "samples": [
+    {
+      "scenario": "panes",
+      "count": 1,
+      "sample": 1,
+      "idle_seconds": 5,
+      "close_to_exit_ms": 125.61427699984051,
+      "load_average_before": [
+        7.849609375,
+        5.07373046875,
+        3.11767578125
+      ],
+      "startup_milestones_ms_from_process_start": {
+        "first-frame-presented": [
+          1417.841
+        ],
+        "pty-spawn-complete": [
+          1421.476
+        ],
+        "first-shell-text-processed": [
+          1423.345
+        ],
+        "first-shell-output-rendered": [
+          1434.063
+        ]
+      },
+      "idle_cpu_percent_median": 0.0,
+      "idle_cpu_percent_p95": 1.9984817214601491,
+      "idle_rss_kib_median": 94424.0,
+      "idle_rss_kib_p95": 94424,
+      "idle_rss_kib_range": [
+        94424,
+        94424
+      ],
+      "sample_count": 10,
+      "load_average_after": [
+        8.8974609375,
+        5.39892578125,
+        3.2451171875
+      ]
+    },
+    {
+      "scenario": "panes",
+      "count": 1,
+      "sample": 2,
+      "idle_seconds": 5,
+      "close_to_exit_ms": 73.42510399757884,
+      "load_average_before": [
+        8.8974609375,
+        5.39892578125,
+        3.2451171875
+      ],
+      "startup_milestones_ms_from_process_start": {
+        "first-frame-presented": [
+          275.718
+        ],
+        "pty-spawn-complete": [
+          277.754
+        ],
+        "first-shell-text-processed": [
+          279.802
+        ],
+        "first-shell-output-rendered": [
+          294.105
+        ]
+      },
+      "idle_cpu_percent_median": 0.0,
+      "idle_cpu_percent_p95": 1.9985359365154012,
+      "idle_rss_kib_median": 95164.0,
+      "idle_rss_kib_p95": 95164,
+      "idle_rss_kib_range": [
+        95164,
+        95164
+      ],
+      "sample_count": 10,
+      "load_average_after": [
+        8.1982421875,
+        5.3681640625,
+        3.2587890625
+      ]
+    },
+    {
+      "scenario": "panes",
+      "count": 1,
+      "sample": 3,
+      "idle_seconds": 5,
+      "close_to_exit_ms": 75.03062799514737,
+      "load_average_before": [
+        8.1982421875,
+        5.3681640625,
+        3.2587890625
+      ],
+      "startup_milestones_ms_from_process_start": {
+        "first-frame-presented": [
+          225.012
+        ],
+        "pty-spawn-complete": [
+          226.882
+        ],
+        "first-shell-text-processed": [
+          228.912
+        ],
+        "first-shell-output-rendered": [
+          232.676
+        ]
+      },
+      "idle_cpu_percent_median": 0.0,
+      "idle_cpu_percent_p95": 1.992427317743137,
+      "idle_rss_kib_median": 95408.0,
+      "idle_rss_kib_p95": 95408,
+      "idle_rss_kib_range": [
+        95408,
+        95408
+      ],
+      "sample_count": 10,
+      "load_average_after": [
+        7.62158203125,
+        5.29541015625,
+        3.24658203125
+      ]
+    },
+    {
+      "scenario": "panes",
+      "count": 3,
+      "sample": 1,
+      "idle_seconds": 5,
+      "close_to_exit_ms": 173.17266299505718,
+      "load_average_before": [
+        7.62158203125,
+        5.29541015625,
+        3.24658203125
+      ],
+      "startup_milestones_ms_from_process_start": {
+        "first-frame-presented": [
+          233.172
+        ],
+        "pty-spawn-complete": [
+          239.052
+        ],
+        "first-shell-text-processed": [
+          239.63,
+          239.663,
+          245.702
+        ],
+        "first-shell-output-rendered": [
+          245.649,
+          245.66
+        ]
+      },
+      "idle_cpu_percent_median": 0.0,
+      "idle_cpu_percent_p95": 1.9986009273994576,
+      "idle_rss_kib_median": 98728.0,
+      "idle_rss_kib_p95": 98728,
+      "idle_rss_kib_range": [
+        98728,
+        98728
+      ],
+      "sample_count": 10,
+      "load_average_after": [
+        6.44970703125,
+        5.1201171875,
+        3.21142578125
+      ]
+    },
+    {
+      "scenario": "panes",
+      "count": 3,
+      "sample": 2,
+      "idle_seconds": 5,
+      "close_to_exit_ms": 258.38982200366445,
+      "load_average_before": [
+        6.44970703125,
+        5.1201171875,
+        3.21142578125
+      ],
+      "startup_milestones_ms_from_process_start": {
+        "first-frame-presented": [
+          241.595
+        ],
+        "pty-spawn-complete": [
+          250.215
+        ],
+        "first-shell-text-processed": [
+          250.899,
+          250.933,
+          253.979
+        ],
+        "first-shell-output-rendered": [
+          253.937,
+          253.946
+        ]
+      },
+      "idle_cpu_percent_median": 0.0,
+      "idle_cpu_percent_p95": 1.9981962681711314,
+      "idle_rss_kib_median": 96624.0,
+      "idle_rss_kib_p95": 96624,
+      "idle_rss_kib_range": [
+        96624,
+        96624
+      ],
+      "sample_count": 10,
+      "load_average_after": [
+        6.09326171875,
+        5.06787109375,
+        3.20458984375
+      ]
+    },
+    {
+      "scenario": "panes",
+      "count": 3,
+      "sample": 3,
+      "idle_seconds": 5,
+      "close_to_exit_ms": 174.77408300328534,
+      "load_average_before": [
+        6.09326171875,
+        5.06787109375,
+        3.20458984375
+      ],
+      "startup_milestones_ms_from_process_start": {
+        "first-frame-presented": [
+          523.334
+        ],
+        "pty-spawn-complete": [
+          538.16
+        ],
+        "first-shell-text-processed": [
+          538.522,
+          538.538,
+          545.444
+        ],
+        "first-shell-output-rendered": [
+          545.394,
+          545.404,
+          554.112
+        ]
+      },
+      "idle_cpu_percent_median": 0.0,
+      "idle_cpu_percent_p95": 1.9985069833995999,
+      "idle_rss_kib_median": 96480.0,
+      "idle_rss_kib_p95": 96480,
+      "idle_rss_kib_range": [
+        96480,
+        96480
+      ],
+      "sample_count": 10,
+      "load_average_after": [
+        5.3095703125,
+        4.93359375,
+        3.18017578125
+      ]
+    },
+    {
+      "scenario": "tabs",
+      "count": 3,
+      "sample": 1,
+      "idle_seconds": 5,
+      "close_to_exit_ms": 172.9732219973812,
+      "load_average_before": [
+        5.3095703125,
+        4.93359375,
+        3.18017578125
+      ],
+      "startup_milestones_ms_from_process_start": {
+        "first-frame-presented": [
+          207.089
+        ],
+        "pty-spawn-complete": [
+          212.996
+        ],
+        "first-shell-text-processed": [
+          213.138,
+          213.152,
+          214.398
+        ],
+        "first-shell-output-rendered": [
+          218.439
+        ]
+      },
+      "idle_cpu_percent_median": 0.0,
+      "idle_cpu_percent_p95": 4.036599467939303,
+      "idle_rss_kib_median": 94292.0,
+      "idle_rss_kib_p95": 95980,
+      "idle_rss_kib_range": [
+        94292,
+        95980
+      ],
+      "sample_count": 10,
+      "load_average_after": [
+        4.88427734375,
+        4.8515625,
+        3.1630859375
+      ]
+    },
+    {
+      "scenario": "tabs",
+      "count": 3,
+      "sample": 2,
+      "idle_seconds": 5,
+      "close_to_exit_ms": 224.02157199394424,
+      "load_average_before": [
+        4.88427734375,
+        4.8515625,
+        3.1630859375
+      ],
+      "startup_milestones_ms_from_process_start": {
+        "first-frame-presented": [
+          236.382
+        ],
+        "pty-spawn-complete": [
+          241.541
+        ],
+        "first-shell-text-processed": [
+          241.722,
+          241.736,
+          243.182
+        ],
+        "first-shell-output-rendered": [
+          246.859
+        ]
+      },
+      "idle_cpu_percent_median": 0.0,
+      "idle_cpu_percent_p95": 3.996010319424006,
+      "idle_rss_kib_median": 94208.0,
+      "idle_rss_kib_p95": 94208,
+      "idle_rss_kib_range": [
+        94208,
+        94208
+      ],
+      "sample_count": 10,
+      "load_average_after": [
+        4.20654296875,
+        4.7080078125,
+        3.13427734375
+      ]
+    },
+    {
+      "scenario": "tabs",
+      "count": 3,
+      "sample": 3,
+      "idle_seconds": 5,
+      "close_to_exit_ms": 176.19495499820914,
+      "load_average_before": [
+        4.20654296875,
+        4.7080078125,
+        3.13427734375
+      ],
+      "startup_milestones_ms_from_process_start": {
+        "first-frame-presented": [
+          235.678
+        ],
+        "pty-spawn-complete": [
+          240.423
+        ],
+        "first-shell-text-processed": [
+          240.582,
+          240.835,
+          245.496
+        ],
+        "first-shell-output-rendered": [
+          245.45
+        ]
+      },
+      "idle_cpu_percent_median": 0.0,
+      "idle_cpu_percent_p95": 1.9988753288282832,
+      "idle_rss_kib_median": 94516.0,
+      "idle_rss_kib_p95": 94516,
+      "idle_rss_kib_range": [
+        94516,
+        94516
+      ],
+      "sample_count": 10,
+      "load_average_after": [
+        3.86962890625,
+        4.62939453125,
+        3.1171875
+      ]
+    }
+  ]
+}

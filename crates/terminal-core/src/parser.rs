@@ -1,6 +1,9 @@
 use std::time::{Duration, Instant};
 use std::{error::Error, fmt};
 
+use crate::GraphicsImage;
+use crate::graphics::GraphicsPlacementSpec;
+use crate::kitty_codec::{KittyCodec, KittyCommand, PlacementSpec, TransmitAction};
 use crate::{
     AutoWrapMode, CellColor, CharacterInsertionMode, CursorKeyMode, CursorMovement,
     CursorVisibility, DefaultColorChannel, EraseDirection, EraseRegion, InverseVideo, ItalicStyle,
@@ -112,6 +115,32 @@ pub struct TerminalParser {
     synchronized_update: Option<SynchronizedUpdate>,
     output_version: u64,
     content_version: u64,
+    kitty_codec: KittyCodec,
+    apc_state: ApcState,
+    control_context: ControlContext,
+    next_graphics_id: u32,
+}
+
+#[derive(Default)]
+enum ApcState {
+    #[default]
+    Ground,
+    EscapePending,
+    Body(Vec<u8>),
+    BodyEscape(Vec<u8>),
+    Discard,
+    DiscardEscape,
+}
+
+#[derive(Default, Clone, Copy, Eq, PartialEq)]
+enum ControlContext {
+    #[default]
+    Ground,
+    Escape,
+    Csi,
+    Osc,
+    String,
+    StringEscape,
 }
 
 impl TerminalParser {
@@ -123,6 +152,10 @@ impl TerminalParser {
             synchronized_update: None,
             output_version: 0,
             content_version: 0,
+            kitty_codec: KittyCodec::default(),
+            apc_state: ApcState::Ground,
+            control_context: ControlContext::Ground,
+            next_graphics_id: 1,
         }
     }
 
@@ -252,19 +285,149 @@ impl TerminalParser {
         let mut performer =
             SemanticPerformer::new(terminal, self.osc52_policy, &mut self.pending_color_query);
         let mut result = Ok((bytes.len(), false));
+        let mut published_kitty = false;
+        let mut changed_kitty = false;
 
         for (index, byte) in bytes.iter().enumerate() {
+            let byte = *byte;
+            let mut dispatch_vte = true;
+            if matches!(self.apc_state, ApcState::Ground)
+                && byte != 0x1b
+                && self.control_context != ControlContext::Escape
+            {
+                // Keep the common non-escape path allocation-free and avoid
+                // moving the APC state machine on ordinary terminal bytes.
+            } else {
+                match std::mem::take(&mut self.apc_state) {
+                    ApcState::Ground => {
+                        if byte == b'_' && self.control_context == ControlContext::Escape {
+                            self.apc_state = ApcState::Body(Vec::new());
+                        } else if byte == 0x1b && self.control_context == ControlContext::Ground {
+                            self.apc_state = ApcState::EscapePending;
+                        }
+                    }
+                    ApcState::EscapePending if byte == b'_' => {
+                        self.apc_state = ApcState::Body(Vec::new());
+                    }
+                    ApcState::EscapePending => {
+                        self.apc_state = if byte == 0x1b {
+                            ApcState::EscapePending
+                        } else {
+                            ApcState::Ground
+                        };
+                    }
+                    ApcState::Body(mut body) => {
+                        dispatch_vte = false;
+                        if matches!(byte, 0x18 | 0x1a) {
+                            self.apc_state = ApcState::Ground;
+                            self.control_context = ControlContext::Ground;
+                            self.kitty_codec.cancel_transfer();
+                            dispatch_vte = true;
+                        } else if byte == 0x1b {
+                            self.apc_state = ApcState::BodyEscape(body);
+                        } else if body.len() < crate::kitty_codec::MAX_APC_BYTES {
+                            body.push(byte);
+                            self.apc_state = ApcState::Body(body);
+                        } else {
+                            self.kitty_codec.cancel_transfer();
+                            self.apc_state = ApcState::Discard;
+                        }
+                    }
+                    ApcState::BodyEscape(mut body) => {
+                        dispatch_vte = false;
+                        if byte == b'\\' {
+                            let (published, changed) = Self::dispatch_kitty(
+                                &mut self.kitty_codec,
+                                &mut self.next_graphics_id,
+                                performer.terminal,
+                                &body,
+                            );
+                            published_kitty |= published;
+                            changed_kitty |= changed;
+                            // The VTE parser saw the APC introducer but not its
+                            // body. Complete its string terminator so following
+                            // text returns to the ground state.
+                            performer.dispatch_byte = 0x1b;
+                            let _ = self
+                                .parser
+                                .advance_until_terminated(&mut performer, b"\x1b");
+                            performer.dispatch_byte = b'\\';
+                            let _ = self.parser.advance_until_terminated(&mut performer, b"\\");
+                            self.apc_state = ApcState::Ground;
+                            self.control_context = ControlContext::Ground;
+                            dispatch_vte = false;
+                        } else if byte == 0x1b {
+                            if body.len() < crate::kitty_codec::MAX_APC_BYTES {
+                                body.push(0x1b);
+                                self.apc_state = ApcState::BodyEscape(body);
+                            } else {
+                                self.apc_state = ApcState::DiscardEscape;
+                            }
+                        } else {
+                            // A non-ST escape interrupts APC parsing (for
+                            // example RIS). Replay both bytes into VTE.
+                            self.kitty_codec.cancel_transfer();
+                            self.apc_state = ApcState::Ground;
+                            self.control_context = ControlContext::Escape;
+                            performer.dispatch_byte = 0x1b;
+                            let _ = self
+                                .parser
+                                .advance_until_terminated(&mut performer, b"\x1b");
+                            performer.dispatch_byte = byte;
+                            let _ = self.parser.advance_until_terminated(
+                                &mut performer,
+                                std::slice::from_ref(&byte),
+                            );
+                            Self::advance_control_context(&mut self.control_context, byte);
+                        }
+                    }
+                    ApcState::Discard => {
+                        dispatch_vte = false;
+                        self.apc_state = if byte == 0x1b {
+                            ApcState::DiscardEscape
+                        } else {
+                            ApcState::Discard
+                        };
+                    }
+                    ApcState::DiscardEscape => {
+                        dispatch_vte = false;
+                        self.apc_state = match byte {
+                            b'\\' => {
+                                performer.dispatch_byte = 0x1b;
+                                let _ = self
+                                    .parser
+                                    .advance_until_terminated(&mut performer, b"\x1b");
+                                performer.dispatch_byte = b'\\';
+                                let _ = self.parser.advance_until_terminated(&mut performer, b"\\");
+                                self.control_context = ControlContext::Ground;
+                                ApcState::Ground
+                            }
+                            0x1b => ApcState::DiscardEscape,
+                            _ => ApcState::Discard,
+                        };
+                    }
+                }
+            }
+            if !dispatch_vte {
+                continue;
+            }
+            if byte == 0x1b
+                || self.control_context != ControlContext::Ground
+                || matches!(byte, 0x90 | 0x98 | 0x9b | 0x9d | 0x9e | 0x9f)
+            {
+                Self::advance_control_context(&mut self.control_context, byte);
+            }
             if let Some(query) = performer.pending_color_query.as_ref() {
-                if *byte == b'\\' {
+                if byte == b'\\' {
                     query.reply(performer.terminal, false);
                     performer.published_output = true;
                 }
                 *performer.pending_color_query = None;
             }
-            performer.dispatch_byte = *byte;
+            performer.dispatch_byte = byte;
             let consumed = self
                 .parser
-                .advance_until_terminated(&mut performer, std::slice::from_ref(byte));
+                .advance_until_terminated(&mut performer, std::slice::from_ref(&byte));
 
             if performer.semantic_error.is_some() || (stop_on_begin && performer.begin_update) {
                 result = match performer.semantic_error {
@@ -280,6 +443,8 @@ impl TerminalParser {
             debug_assert_eq!(consumed, 1);
         }
 
+        performer.published_output |= published_kitty;
+        performer.published_content |= changed_kitty;
         self.output_version = self
             .output_version
             .wrapping_add(u64::from(performer.published_output));
@@ -287,6 +452,186 @@ impl TerminalParser {
             .content_version
             .wrapping_add(u64::from(performer.published_content));
         result
+    }
+
+    fn advance_control_context(context: &mut ControlContext, byte: u8) {
+        if matches!(byte, 0x18 | 0x1a) {
+            *context = ControlContext::Ground;
+            return;
+        }
+        *context = match (*context, byte) {
+            (ControlContext::Ground, 0x1b) => ControlContext::Escape,
+            (ControlContext::Ground, 0x9b) => ControlContext::Csi,
+            (ControlContext::Ground, 0x9d) => ControlContext::Osc,
+            (ControlContext::Ground, 0x90 | 0x98 | 0x9e | 0x9f) => ControlContext::String,
+            (ControlContext::Escape, b'[') => ControlContext::Csi,
+            (ControlContext::Escape, b']') => ControlContext::Osc,
+            (ControlContext::Escape, b'P' | b'X' | b'^' | b'_') => ControlContext::String,
+            (ControlContext::Escape, 0x1b) => ControlContext::Escape,
+            (ControlContext::Escape, 0x30..=0x7e) => ControlContext::Ground,
+            (ControlContext::Csi, 0x1b) => ControlContext::Escape,
+            (ControlContext::Csi, 0x40..=0x7e) => ControlContext::Ground,
+            (ControlContext::Osc, 0x07 | 0x9c) => ControlContext::Ground,
+            (ControlContext::String, 0x9c) => ControlContext::Ground,
+            (ControlContext::Osc | ControlContext::String, 0x1b) => ControlContext::StringEscape,
+            (ControlContext::StringEscape, b'\\') => ControlContext::Ground,
+            (ControlContext::StringEscape, 0x1b) => ControlContext::StringEscape,
+            (ControlContext::StringEscape, b'[') => ControlContext::Csi,
+            (ControlContext::StringEscape, b']') => ControlContext::Osc,
+            (ControlContext::StringEscape, b'P' | b'X' | b'^') => ControlContext::String,
+            (ControlContext::StringEscape, 0x30..=0x7e) => ControlContext::Ground,
+            (ControlContext::StringEscape, _) => ControlContext::String,
+            (ControlContext::Osc, _) => ControlContext::Osc,
+            (ControlContext::String, _) => ControlContext::String,
+            (context, _) => context,
+        };
+    }
+
+    fn dispatch_kitty(
+        codec: &mut KittyCodec,
+        next_id: &mut u32,
+        terminal: &mut TerminalState,
+        body: &[u8],
+    ) -> (bool, bool) {
+        let quiet = codec.quiet_level_for_apc(body);
+        let command = match codec.handle_apc(body) {
+            Ok(Some(command)) => command,
+            Ok(None) => return (false, false),
+            Err(_) => {
+                if body.starts_with(b"G") && quiet != 2 {
+                    terminal.queue_graphics_reply(b"\x1b_G;EINVAL\x1b\\".to_vec());
+                    return (true, false);
+                }
+                return (false, false);
+            }
+        };
+        let cursor = terminal.cursor();
+        let place = |terminal: &mut TerminalState, id: u32, spec: PlacementSpec| {
+            let columns = spec.columns.unwrap_or(0);
+            let rows = spec.rows.unwrap_or(0);
+            terminal.place_graphics_image(
+                id,
+                spec.placement_id,
+                GraphicsPlacementSpec {
+                    column: cursor.column() as u32,
+                    row: cursor.row() as u32,
+                    columns,
+                    rows,
+                    pixel_offset_x: spec.offset_x.unwrap_or(0),
+                    pixel_offset_y: spec.offset_y.unwrap_or(0),
+                },
+            )
+        };
+        match command {
+            KittyCommand::Transmit {
+                action,
+                id,
+                image_number,
+                placement,
+                image,
+                quiet,
+            } => {
+                let id = id.or(image_number).unwrap_or_else(|| {
+                    let id = (*next_id).max(1);
+                    *next_id = id.wrapping_add(1).max(1);
+                    id
+                });
+                let graphics_image = GraphicsImage {
+                    width: image.width,
+                    height: image.height,
+                    rgba: image.rgba,
+                };
+                let height = graphics_image.height;
+                let replaced_visible = terminal.has_placed_graphics_image(id);
+                if !terminal.set_graphics_image(id, graphics_image) {
+                    return (true, false);
+                }
+                let mut displayed = false;
+                if action == TransmitAction::TransmitAndDisplay {
+                    let placed = place(terminal, id, placement);
+                    displayed = placed;
+                    if placed && placement.cursor_move {
+                        let rows = placement.rows.unwrap_or(height.saturating_add(15) / 16);
+                        let row =
+                            (cursor.row() + rows as usize).min(terminal.dimensions().rows() - 1);
+                        terminal.move_cursor(CursorMovement::Position {
+                            row,
+                            column: cursor.column(),
+                        });
+                    }
+                }
+                if graphics_reply_allowed(quiet, true) {
+                    terminal.queue_graphics_reply(format!("\x1b_Gi={id};OK\x1b\\").into_bytes());
+                }
+                (true, replaced_visible || displayed)
+            }
+            KittyCommand::Place {
+                id: Some(id),
+                placement,
+                quiet,
+                ..
+            } => {
+                if let Some(image) = terminal.graphics_image_dimensions(id) {
+                    let changed = place(terminal, id, placement);
+                    if changed && placement.cursor_move {
+                        let rows = placement.rows.unwrap_or(image.1.saturating_add(15) / 16);
+                        let row =
+                            (cursor.row() + rows as usize).min(terminal.dimensions().rows() - 1);
+                        terminal.move_cursor(CursorMovement::Position {
+                            row,
+                            column: cursor.column(),
+                        });
+                    }
+                    (true, changed)
+                } else {
+                    if graphics_reply_allowed(quiet, false) {
+                        terminal.queue_graphics_reply(
+                            format!("\x1b_Gi={id};ENOENT: image not found\x1b\\").into_bytes(),
+                        );
+                    }
+                    (true, false)
+                }
+            }
+            KittyCommand::Delete {
+                id,
+                placement_id,
+                selector,
+                quiet,
+            } => {
+                terminal.delete_graphics(id, placement_id, selector);
+                if graphics_reply_allowed(quiet, true) {
+                    let reply = id.map_or_else(
+                        || b"\x1b_G;OK\x1b\\".to_vec(),
+                        |id| format!("\x1b_Gi={id};OK\x1b\\").into_bytes(),
+                    );
+                    terminal.queue_graphics_reply(reply);
+                }
+                (true, true)
+            }
+            KittyCommand::Query { id, quiet, .. } => {
+                let status = if terminal.has_graphics_image(id) {
+                    b"OK".as_slice()
+                } else {
+                    b"ENOENT".as_slice()
+                };
+                if graphics_reply_allowed(quiet, status == b"OK") {
+                    let mut reply = format!("\x1b_Gi={id};").into_bytes();
+                    reply.extend_from_slice(status);
+                    reply.extend_from_slice(b"\x1b\\");
+                    terminal.queue_graphics_reply(reply);
+                }
+                (true, false)
+            }
+            KittyCommand::Control { .. } | KittyCommand::Place { id: None, .. } => (true, false),
+        }
+    }
+}
+
+fn graphics_reply_allowed(quiet: u8, success: bool) -> bool {
+    match quiet {
+        0 => true,
+        1 => !success,
+        _ => false,
     }
 }
 
@@ -1404,5 +1749,329 @@ mod synchronized_update_tests {
             .advance_at(&mut terminal, &input[error.bytes_consumed()..], now)
             .unwrap();
         assert_eq!(text(&terminal, 2), "AB");
+    }
+}
+
+#[cfg(test)]
+mod kitty_graphics_tests {
+    use super::*;
+    use crate::TerminalDimensions;
+    use base64::Engine as _;
+
+    fn terminal() -> TerminalState {
+        TerminalState::new(TerminalDimensions::new(12, 4).unwrap())
+    }
+
+    #[test]
+    fn streamed_rgb_transfer_can_be_placed_and_queried() {
+        let mut parser = TerminalParser::new();
+        let mut terminal = terminal();
+        let bytes = b"A\x1b_Ga=t,f=24,s=1,v=1,i=7;AQID\x1b\\\x1b_Ga=p,i=7,c=2,r=1\x1b\\\x1b_Ga=q,i=7\x1b\\B";
+        for chunk in bytes.chunks(3) {
+            parser.advance(&mut terminal, chunk).unwrap();
+        }
+        let placements = terminal.graphics_placements();
+        assert_eq!(placements.len(), 1);
+        assert_eq!(placements[0].image.rgba.as_ref(), &[1, 2, 3, 255]);
+        assert_eq!((placements[0].columns, placements[0].rows), (2, 1));
+        assert_eq!(
+            terminal.take_graphics_reply().unwrap(),
+            b"\x1b_Gi=7;OK\x1b\\"
+        );
+        assert_eq!(terminal.screen().cell(0, 0).unwrap().character(), 'A');
+        assert_eq!(terminal.screen().cell(1, 1).unwrap().character(), 'B');
+    }
+
+    #[test]
+    fn non_kitty_apc_and_oversized_apc_do_not_eat_following_utf8_text() {
+        let mut parser = TerminalParser::new();
+        let mut terminal = terminal();
+        parser.advance(&mut terminal, "é".as_bytes()).unwrap();
+        parser
+            .advance(&mut terminal, b"\x1b_Xanything\x1b\\")
+            .unwrap();
+        let mut oversized = b"\x1b_G".to_vec();
+        oversized.resize(crate::kitty_codec::MAX_APC_BYTES + 8, b'x');
+        oversized.extend_from_slice(b"\x1b\\");
+        parser.advance(&mut terminal, &oversized).unwrap();
+        parser.advance(&mut terminal, "界".as_bytes()).unwrap();
+        assert_eq!(terminal.screen().cell(0, 0).unwrap().character(), 'é');
+        assert_eq!(terminal.screen().cell(0, 1).unwrap().character(), '界');
+        assert!(
+            terminal.graphics_placements().is_empty(),
+            "{:?} {:?}",
+            terminal.graphics_placements(),
+            terminal.dimensions()
+        );
+    }
+
+    #[test]
+    fn incomplete_apc_is_retained_across_parser_calls() {
+        let mut parser = TerminalParser::new();
+        let mut terminal = terminal();
+        parser.advance(&mut terminal, b"\x1b_").unwrap();
+        parser
+            .advance(&mut terminal, b"Ga=t,f=24,s=1,v=1,i=3;AQID")
+            .unwrap();
+        assert!(!terminal.has_graphics_image(3));
+        parser.advance(&mut terminal, b"\x1b\\").unwrap();
+        assert!(terminal.has_graphics_image(3));
+    }
+
+    #[test]
+    fn placements_follow_scrollback_and_are_screen_local() {
+        let mut parser = TerminalParser::new();
+        let mut terminal = terminal();
+        parser
+            .advance(
+                &mut terminal,
+                b"\x1b_Ga=T,f=24,s=1,v=1,i=9,c=1,r=1;AQID\x1b\\",
+            )
+            .unwrap();
+        assert_eq!(terminal.graphics_placements().len(), 1);
+        parser.advance(&mut terminal, b"\x1b[4;1H\n").unwrap();
+        assert!(terminal.graphics_placements().is_empty());
+        assert!(terminal.page_up());
+        assert_eq!(terminal.graphics_placements()[0].row, 0);
+        terminal.switch_to_alternate_screen();
+        assert!(terminal.graphics_placements().is_empty());
+        terminal.switch_to_primary_screen();
+        assert_eq!(terminal.graphics_placements()[0].row, 0);
+    }
+
+    #[test]
+    fn placement_ids_delete_independently_while_images_remain_queryable() {
+        let mut parser = TerminalParser::new();
+        let mut terminal = terminal();
+        parser
+            .advance(&mut terminal, b"\x1b_Ga=t,f=24,s=1,v=1,i=11;AQID\x1b\\")
+            .unwrap();
+        parser
+            .advance(
+                &mut terminal,
+                b"\x1b_Ga=p,i=11,p=1,c=1,r=1\x1b\\\x1b_Ga=p,i=11,p=2,c=1,r=1\x1b\\",
+            )
+            .unwrap();
+        assert_eq!(terminal.graphics_placements().len(), 2);
+        parser
+            .advance(
+                &mut terminal,
+                b"\x1b_Ga=d,d=p,i=11,p=1\x1b\\\x1b_Ga=q,i=11\x1b\\",
+            )
+            .unwrap();
+        assert_eq!(terminal.graphics_placements().len(), 1);
+        assert_eq!(
+            terminal.take_graphics_reply().unwrap(),
+            b"\x1b_Gi=11;OK\x1b\\"
+        );
+        parser
+            .advance(&mut terminal, b"\x1b_Ga=d,d=a\x1b\\\x1b_Ga=q,i=11\x1b\\")
+            .unwrap();
+        assert!(terminal.graphics_placements().is_empty());
+        assert_eq!(
+            terminal.take_graphics_reply().unwrap(),
+            b"\x1b_Gi=11;OK\x1b\\"
+        );
+    }
+
+    #[test]
+    fn escape_underscore_inside_osc_is_not_an_apc() {
+        let mut parser = TerminalParser::new();
+        let mut terminal = terminal();
+        parser
+            .advance(
+                &mut terminal,
+                b"\x1b]0;title\x1b_Ga=t,f=24,s=1,v=1,i=4;AQID\x1b\\\x07A",
+            )
+            .unwrap();
+        assert!(!terminal.has_graphics_image(4));
+        assert_eq!(terminal.screen().cell(0, 0).unwrap().character(), 'A');
+    }
+
+    #[test]
+    fn resize_clips_and_restores_placements_without_discarding_images() {
+        let mut parser = TerminalParser::new();
+        let mut terminal = terminal();
+        terminal.switch_to_alternate_screen();
+        parser
+            .advance(
+                &mut terminal,
+                b"\x1b[4;1H\x1b_Ga=T,f=24,s=1,v=1,i=21,c=1,r=1;AQID\x1b\\",
+            )
+            .unwrap();
+        assert_eq!(terminal.graphics_placements()[0].row, 3);
+        terminal.resize(TerminalDimensions::new(12, 2).unwrap());
+        assert!(terminal.graphics_placements().is_empty());
+        terminal.resize(TerminalDimensions::new(12, 4).unwrap());
+        assert_eq!(terminal.graphics_placements()[0].row, 3);
+    }
+
+    #[test]
+    fn fastfetch_q2_multipart_transmit_does_not_reply_and_keeps_cursor() {
+        let mut png_data = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut png_data, 1, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&[255, 0, 0, 255])
+                .unwrap();
+        }
+        let payload = base64::engine::general_purpose::STANDARD.encode(png_data);
+        let split = (payload.len() / 2 / 4) * 4;
+        let first = format!(
+            "\x1b_Ga=T,f=100,t=d,s=640,v=474,i=71,c=24,r=9,C=1,q=2,m=1;{}\x1b\\",
+            &payload[..split]
+        );
+        let last = format!("\x1b_Gm=0,q=2;{}\x1b\\", &payload[split..]);
+        let mut parser = TerminalParser::new();
+        let mut terminal = terminal();
+        parser.advance(&mut terminal, first.as_bytes()).unwrap();
+        parser.advance(&mut terminal, last.as_bytes()).unwrap();
+
+        assert_eq!(terminal.take_graphics_reply(), None);
+        let placement = terminal.graphics_placements().pop().unwrap();
+        assert_eq!((placement.columns, placement.rows), (24, 9));
+        assert_eq!(
+            (terminal.cursor().row(), terminal.cursor().column()),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn graphics_quiet_levels_control_success_and_error_replies() {
+        for (quiet, success_reply, error_reply) in
+            [(0, true, true), (1, false, true), (2, false, false)]
+        {
+            let mut parser = TerminalParser::new();
+            let mut terminal = terminal();
+            let valid = format!("\x1b_Ga=t,f=24,s=1,v=1,i=51,q={quiet};AQID\x1b\\");
+            parser.advance(&mut terminal, valid.as_bytes()).unwrap();
+            assert_eq!(terminal.take_graphics_reply().is_some(), success_reply);
+
+            let mut parser = TerminalParser::new();
+            let invalid = format!("\x1b_Ga=t,f=24,s=1,v=1,i=52,q={quiet};AQI*\x1b\\");
+            parser.advance(&mut terminal, invalid.as_bytes()).unwrap();
+            assert_eq!(terminal.take_graphics_reply().is_some(), error_reply);
+        }
+    }
+
+    #[test]
+    fn multipart_quiet_mode_is_inherited_or_overridden_by_final_chunk() {
+        let mut parser = TerminalParser::new();
+        let mut terminal = terminal();
+        parser
+            .advance(
+                &mut terminal,
+                b"\x1b_Ga=t,f=24,s=1,v=1,i=61,q=2,m=1;AQID\x1b\\",
+            )
+            .unwrap();
+        parser
+            .advance(&mut terminal, b"\x1b_Gm=0;BA==\x1b\\")
+            .unwrap();
+        assert_eq!(terminal.take_graphics_reply(), None);
+
+        parser
+            .advance(
+                &mut terminal,
+                b"\x1b_Ga=t,f=24,s=2,v=1,i=62,q=0,m=1;AQID\x1b\\",
+            )
+            .unwrap();
+        parser
+            .advance(&mut terminal, b"\x1b_Gm=0,q=2;BAUG\x1b\\")
+            .unwrap();
+        assert_eq!(terminal.take_graphics_reply(), None);
+
+        parser
+            .advance(
+                &mut terminal,
+                b"\x1b_Ga=t,f=24,s=2,v=1,i=63,q=2,m=1;AQID\x1b\\",
+            )
+            .unwrap();
+        parser
+            .advance(&mut terminal, b"\x1b_Gm=0,q=0;BAUG\x1b\\")
+            .unwrap();
+        assert_eq!(
+            terminal.take_graphics_reply().unwrap(),
+            b"\x1b_Gi=63;OK\x1b\\"
+        );
+    }
+
+    #[test]
+    fn fastfetch_real_raw_logo_transcript_is_quiet_when_requested() {
+        let Some(path) = std::env::var_os("FASTFETCH_RAW_LOGO") else {
+            return;
+        };
+        let transcript = std::fs::read(path).unwrap();
+        let mut parser = TerminalParser::new();
+        let mut terminal = TerminalState::new(TerminalDimensions::new(80, 24).unwrap());
+        for chunk in transcript.chunks(2048) {
+            parser.advance(&mut terminal, chunk).unwrap();
+        }
+        assert_eq!(terminal.take_graphics_reply(), None);
+        let placement = terminal.graphics_placements().pop().unwrap();
+        assert_eq!((placement.columns, placement.rows), (24, 9));
+        assert_eq!((placement.image.width, placement.image.height), (640, 474));
+        assert_eq!(
+            (terminal.cursor().row(), terminal.cursor().column()),
+            (0, 0)
+        );
+    }
+
+    #[test]
+    fn fastfetch_full_pty_capture_keeps_logo_while_rendering_modules() {
+        let Some(path) = std::env::var_os("FASTFETCH_PTY_CAPTURE") else {
+            return;
+        };
+        let transcript = std::fs::read(path).unwrap();
+        let mut parser = TerminalParser::new();
+        let mut terminal = TerminalState::new(TerminalDimensions::new(80, 29).unwrap());
+        for chunk in transcript.chunks(2048) {
+            parser.advance(&mut terminal, chunk).unwrap();
+        }
+
+        assert_eq!(terminal.take_graphics_reply(), None);
+        assert_eq!(terminal.graphics_image_dimensions(71), Some((640, 474)));
+        // The real capture outputs enough module rows to scroll the logo above the
+        // 29-row viewport. Its image data remains available even when its placement
+        // is no longer visible.
+        assert!(terminal.graphics_placements().is_empty());
+    }
+
+    #[test]
+    fn erase_display_clear_and_scrollback_erase_remove_graphics_placements() {
+        let mut parser = TerminalParser::new();
+        let mut terminal = terminal();
+        parser
+            .advance(
+                &mut terminal,
+                b"\x1b_Ga=T,f=24,s=1,v=1,i=30,c=2,r=2;AQID\x1b\\",
+            )
+            .unwrap();
+        assert_eq!(terminal.graphics_placements().len(), 1);
+        parser.advance(&mut terminal, b"\x1b[H\x1b[2J").unwrap();
+        assert!(terminal.graphics_placements().is_empty());
+
+        parser
+            .advance(
+                &mut terminal,
+                b"\x1b_Ga=T,f=24,s=1,v=1,i=31,c=1,r=1;AQID\x1b\\\x1b[4;1H\n",
+            )
+            .unwrap();
+        assert!(terminal.page_up());
+        assert_eq!(terminal.graphics_placements().len(), 1);
+        parser.advance(&mut terminal, b"\x1b[3J").unwrap();
+        assert!(terminal.graphics_placements().is_empty());
+
+        parser
+            .advance(
+                &mut terminal,
+                b"\x1b_Ga=T,f=24,s=1,v=1,i=32,c=1,r=1;AQID\x1b\\",
+            )
+            .unwrap();
+        terminal.hard_reset();
+        assert!(terminal.graphics_placements().is_empty());
     }
 }

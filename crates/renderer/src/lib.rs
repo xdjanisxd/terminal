@@ -590,14 +590,23 @@ impl Renderer {
                     "renderer frame={frame_id} event=surface-acquire result=ok suboptimal={suboptimal} state={:?}",
                     self.diagnostic_state()
                 ));
-                if let (Some(data), Some(size), Some(configuration)) =
-                    (data, self.size, self.configuration.as_ref())
+                if let (Some(size), Some(configuration)) = (self.size, self.configuration.as_ref())
                 {
+                    let data = data.unwrap_or(&[]);
                     let transparent = self.effective_opacity() < 1.0;
                     let draw_resources_created = self.draw_resources.is_none();
                     let resources = self.draw_resources.get_or_insert_with(|| {
                         DrawResources::new(&self.device, configuration.format)
                     });
+                    let graphics_images = data
+                        .iter()
+                        .flat_map(|(pane, _, _)| {
+                            pane.graphics
+                                .iter()
+                                .map(|placement| Arc::clone(&placement.image))
+                        })
+                        .collect::<Vec<_>>();
+                    resources.prepare_graphics_frame(&self.device, &self.queue, &graphics_images);
                     let view_stage = startup_stage("frame-texture-view");
                     let view = frame
                         .texture

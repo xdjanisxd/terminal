@@ -4,9 +4,11 @@ mod cell;
 mod cursor;
 mod dimensions;
 mod grapheme;
+mod graphics;
 mod grid;
 mod input;
 mod keyboard;
+mod kitty_codec;
 pub use keyboard::{
     KeyboardEvent, KeyboardEventKind, KeyboardInput, KeyboardKey, KeyboardModifiers,
     encode_kitty_key,
@@ -30,6 +32,7 @@ pub use cell::{
 };
 pub use cursor::{Cursor, CursorError};
 pub use dimensions::{DimensionsError, MAX_COLUMNS, MAX_GRID_CELLS, MAX_ROWS, TerminalDimensions};
+pub use graphics::{GraphicsImage, GraphicsPlacement};
 pub use grid::ScreenGrid;
 pub use input::{
     CursorKey, EditingKey, FunctionKey, KeyModifiers, MouseButton, MouseEvent, MouseModifiers,

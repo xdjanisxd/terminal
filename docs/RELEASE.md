@@ -12,11 +12,11 @@ The Linux package jobs are native Ubuntu builds. The Release workflow installs P
 
 The Linux binaries target GNU libc and are dynamically linked. Users need a compatible GNU libc system plus graphics, window-system, and font support. A successful runner smoke test does not establish compatibility with older distributions or every desktop environment. The tested build's observed ABI floor and environment are recorded in the Linux readiness and sign-off reports.
 
-The proposed Linux release is built from workspace package version `0.2.2`, following the latest existing tag `v0.2.1`. The executable reports it with `terminal --version` or `terminal -V`. Published asset names remain target-stable; local artifacts use `terminal-linux-x86_64.tar.gz` and `terminal-linux-aarch64.tar.gz`.
+The workspace package version for this release is `0.3.0`. The executable reports it with `terminal --version` or `terminal -V`. Published asset names remain target-stable; local artifacts use `terminal-linux-x86_64.tar.gz` and `terminal-linux-aarch64.tar.gz`.
 
 ## Publishing
 
-After final release sign-off, merge the release commit to `master` and push a stable tag in the form `vX.Y.Z` (for example, `v0.2.2`). The workflow rejects prerelease tags for publication. A stable tag push runs verification and packaging, then creates a GitHub Release with both Windows assets and both Linux archives. A branch dispatch of `Release` uploads inspection artifacts and does not publish. The separate `Windows MSI` workflow can be dispatched from a branch to build, validate, smoke-test, and upload the x64 MSI plus portable ZIP; it does not publish a release. Do not dispatch `Release` from a tag during unpublished candidate validation.
+After final release sign-off, merge the release commit to `master` and push a stable tag in the form `vX.Y.Z` (for example, `v0.3.0`). The workflow rejects prerelease tags for publication. A stable tag push runs verification and packaging, then creates a GitHub Release with both Windows assets and both Linux archives. A branch dispatch of `Release` uploads inspection artifacts and does not publish. The separate `Windows MSI` workflow can be dispatched from a branch to build, validate, smoke-test, and upload the x64 MSI plus portable ZIP; it does not publish a release. Do not dispatch `Release` from a tag during unpublished candidate validation.
 
 Packaging and local smoke testing can be repeated on a matching native host after a release build:
 

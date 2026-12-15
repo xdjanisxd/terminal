@@ -77,6 +77,7 @@ pub(crate) fn drawing(
         scrollbar: None,
         scrollbar_hover: None,
         search_markers: Vec::new(),
+        graphics: Vec::new(),
     };
     let mut rectangles = Vec::new();
     let mut line = |x, y, w, h, color| rectangles.push(([x, y, w, h], color));

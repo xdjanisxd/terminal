@@ -125,6 +125,7 @@ fn label_drawing(
         scrollbar: None,
         scrollbar_hover: None,
         search_markers: Vec::new(),
+        graphics: Vec::new(),
     };
     PaletteDrawing {
         data,

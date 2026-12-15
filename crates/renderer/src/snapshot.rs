@@ -196,6 +196,7 @@ pub struct TerminalRenderData {
     pub scrollbar: Option<ScrollbarRenderData>,
     pub scrollbar_hover: Option<crate::ScrollbarHit>,
     pub search_markers: Vec<SearchMarker>,
+    pub graphics: Vec<terminal_core::GraphicsPlacement>,
 }
 
 impl TerminalRenderData {
@@ -336,6 +337,7 @@ impl TerminalRenderData {
             scrollbar,
             scrollbar_hover: None,
             search_markers: Vec::new(),
+            graphics: state.graphics_placements(),
         }
     }
 

@@ -277,6 +277,7 @@ pub(crate) fn drawing(
             scrollbar: None,
             scrollbar_hover: None,
             search_markers: Vec::new(),
+            graphics: Vec::new(),
         },
         rect: layout.rect,
         metrics,

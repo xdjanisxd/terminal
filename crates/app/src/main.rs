@@ -4568,6 +4568,9 @@ fn take_terminal_replies(terminal: &mut TerminalState) -> Vec<Vec<u8>> {
     while let Some(reply) = terminal.take_reply() {
         replies.push(reply.as_bytes().as_slice().to_vec());
     }
+    while let Some(reply) = terminal.take_graphics_reply() {
+        replies.push(reply);
+    }
     replies
 }
 

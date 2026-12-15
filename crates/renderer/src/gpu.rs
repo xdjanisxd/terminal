@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
@@ -13,6 +14,8 @@ const ATLAS_HEIGHT: u32 = 1024;
 const ATLAS_SLOT_SIZE: u32 = 64;
 const ATLAS_COLUMNS: u32 = ATLAS_WIDTH / ATLAS_SLOT_SIZE;
 const ATLAS_CAPACITY: usize = (ATLAS_COLUMNS * (ATLAS_HEIGHT / ATLAS_SLOT_SIZE)) as usize;
+// Mirrors terminal-core's total decoded graphics budget.
+const GRAPHICS_CACHE_LIMIT: usize = 16 * 1024 * 1024;
 
 #[cfg(test)]
 #[path = "gpu_bench.rs"]
@@ -71,6 +74,7 @@ struct GlyphGeometrySample {
 struct GlyphAtlas {
     texture: wgpu::Texture,
     bind_group: wgpu::BindGroup,
+    sampler: wgpu::Sampler,
     entries: HashMap<GpuGlyphKey, AtlasEntry>,
     lru: VecDeque<GpuGlyphKey>,
     slots: Vec<Option<GpuGlyphKey>>,
@@ -132,6 +136,7 @@ impl GlyphAtlas {
         Self {
             texture,
             bind_group,
+            sampler,
             entries: HashMap::new(),
             lru: VecDeque::new(),
             slots: vec![None; ATLAS_CAPACITY],
@@ -313,6 +318,14 @@ struct CompositionPipeline {
     pipeline: wgpu::RenderPipeline,
 }
 
+struct CachedGraphics {
+    _image: Arc<terminal_core::GraphicsImage>,
+    _texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+    bytes: usize,
+    last_used: u64,
+}
+
 pub(super) struct DrawResources {
     composition_pipeline: Option<CompositionPipeline>,
     composition: Option<CompositionResources>,
@@ -320,11 +333,17 @@ pub(super) struct DrawResources {
     format: wgpu::TextureFormat,
     rect_pipeline: wgpu::RenderPipeline,
     glyph_pipeline: wgpu::RenderPipeline,
+    glyph_bind_group_layout: wgpu::BindGroupLayout,
     glyph_atlas: GlyphAtlas,
     rectangles: Vec<RectInstance>,
     glyphs: Vec<GlyphInstance>,
+    graphics: Vec<GlyphInstance>,
+    graphics_cache: HashMap<usize, CachedGraphics>,
+    graphics_cache_bytes: usize,
+    graphics_clock: u64,
     rectangle_buffer: Option<InstanceBuffer<RectInstance>>,
     glyph_buffer: Option<InstanceBuffer<GlyphInstance>>,
+    graphics_buffer: Option<InstanceBuffer<GlyphInstance>>,
     overlay_buffer: Option<InstanceBuffer<RectInstance>>,
 }
 
@@ -558,11 +577,17 @@ impl DrawResources {
             format,
             rect_pipeline,
             glyph_pipeline,
+            glyph_bind_group_layout,
             glyph_atlas,
             rectangles: Vec::new(),
             glyphs: Vec::new(),
+            graphics: Vec::new(),
+            graphics_cache: HashMap::new(),
+            graphics_cache_bytes: 0,
+            graphics_clock: 0,
             rectangle_buffer: None,
             glyph_buffer: None,
+            graphics_buffer: None,
             overlay_buffer: None,
         }
     }
@@ -693,6 +718,135 @@ impl DrawResources {
             pass.draw(0..3, 0..1);
         }
         queue.submit(Some(encoder.finish()));
+    }
+
+    pub(super) fn prepare_graphics_frame(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        images: &[Arc<terminal_core::GraphicsImage>],
+    ) {
+        self.graphics_clock = self.graphics_clock.wrapping_add(1);
+        let visible = images
+            .iter()
+            .filter(|image| valid_graphics_image(image))
+            .map(|image| Arc::as_ptr(image) as usize)
+            .collect::<Vec<_>>();
+        for image in images.iter().filter(|image| valid_graphics_image(image)) {
+            self.ensure_graphics_texture(device, queue, Arc::clone(image));
+        }
+        self.trim_graphics_cache(&visible);
+    }
+
+    fn ensure_graphics_texture(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        image: Arc<terminal_core::GraphicsImage>,
+    ) {
+        let max_dimension = device.limits().max_texture_dimension_2d;
+        if image.width > max_dimension || image.height > max_dimension {
+            return;
+        }
+        let key = Arc::as_ptr(&image) as usize;
+        if let Some(cached) = self.graphics_cache.get_mut(&key) {
+            cached.last_used = self.graphics_clock;
+            return;
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Kitty graphics image"),
+            size: wgpu::Extent3d {
+                width: image.width,
+                height: image.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &image.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(image.width * 4),
+                rows_per_image: Some(image.height),
+            },
+            wgpu::Extent3d {
+                width: image.width,
+                height: image.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let view = texture.create_view(&Default::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Kitty graphics image binding"),
+            layout: &self.glyph_bind_group_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.glyph_atlas.sampler),
+                },
+            ],
+        });
+        let bytes = image.rgba.len();
+        self.graphics_cache_bytes = self.graphics_cache_bytes.saturating_add(bytes);
+        self.graphics_cache.insert(
+            key,
+            CachedGraphics {
+                _image: image,
+                _texture: texture,
+                bind_group,
+                bytes,
+                last_used: self.graphics_clock,
+            },
+        );
+    }
+
+    fn trim_graphics_cache(&mut self, visible: &[usize]) {
+        let mut candidates = self
+            .graphics_cache
+            .iter()
+            .filter(|(key, _)| !visible.contains(key))
+            .map(|(key, image)| (*key, image.last_used))
+            .collect::<Vec<_>>();
+        candidates.sort_unstable_by_key(|(_, last_used)| *last_used);
+        for (key, _) in candidates {
+            if let Some(image) = self.graphics_cache.remove(&key) {
+                self.graphics_cache_bytes = self.graphics_cache_bytes.saturating_sub(image.bytes);
+            }
+        }
+
+        if self.graphics_cache_bytes > GRAPHICS_CACHE_LIMIT {
+            let mut candidates = self
+                .graphics_cache
+                .iter()
+                .filter(|(key, _)| !visible.contains(key))
+                .map(|(key, image)| (*key, image.last_used))
+                .collect::<Vec<_>>();
+            candidates.sort_unstable_by_key(|(_, last_used)| *last_used);
+            for (key, _) in candidates {
+                if self.graphics_cache_bytes <= GRAPHICS_CACHE_LIMIT {
+                    break;
+                }
+                if let Some(image) = self.graphics_cache.remove(&key) {
+                    self.graphics_cache_bytes =
+                        self.graphics_cache_bytes.saturating_sub(image.bytes);
+                }
+            }
+        }
     }
 
     #[cfg(test)]
@@ -975,6 +1129,49 @@ impl DrawResources {
             data.surface_background.0
         };
         let rectangle_count = self.rectangles.len();
+        self.graphics.clear();
+        let mut graphics_keys = Vec::with_capacity(data.graphics.len());
+        for placement in &data.graphics {
+            let image = &placement.image;
+            if !valid_graphics_image(image) {
+                continue;
+            }
+            let (width, height) = match (placement.columns, placement.rows) {
+                (0, 0) => (image.width as f32, image.height as f32),
+                (columns, 0) => {
+                    let width = columns as f32 * cell_width;
+                    (width, width * image.height as f32 / image.width as f32)
+                }
+                (0, rows) => {
+                    let height = rows as f32 * cell_height;
+                    (height * image.width as f32 / image.height as f32, height)
+                }
+                (columns, rows) => (columns as f32 * cell_width, rows as f32 * cell_height),
+            };
+            let x = pane[0] as f32
+                + placement.column as f32 * cell_width
+                + placement.pixel_offset_x as f32;
+            let y = pane[1] as f32
+                + placement.row as f32 * cell_height
+                + placement.pixel_offset_y as f32;
+            if x >= (pane[0] + pane[2]) as f32
+                || y >= (pane[1] + pane[3]) as f32
+                || x + width <= pane[0] as f32
+                || y + height <= pane[1] as f32
+            {
+                continue;
+            }
+            let key = Arc::as_ptr(image) as usize;
+            self.ensure_graphics_texture(device, queue, Arc::clone(image));
+            graphics_keys.push(key);
+            self.graphics.push(GlyphInstance {
+                rect: to_clip_rect(x, y, width, height, frame.surface_size),
+                uv: [0.0, 0.0, 1.0, 1.0],
+                color: [1.0; 4],
+                content: if self.format.is_srgb() { 2 } else { 1 },
+            });
+        }
+        let graphics_draws = self.graphics.clone();
         let mut first_batch = true;
         let mut work = BatchWork::default();
         let mut glyph_count = 0;
@@ -1042,6 +1239,8 @@ impl DrawResources {
                                 (first_batch && pane_draw.clear).then_some(clear_color),
                                 if first_batch { rectangle_count } else { 0 },
                                 if first_batch { replacement_count } else { 0 },
+                                if first_batch { &graphics_draws } else { &[] },
+                                &graphics_keys,
                                 &[],
                             ));
                             glyph_count += self.glyphs.len();
@@ -1163,6 +1362,8 @@ impl DrawResources {
             (first_batch && pane_draw.clear).then_some(clear_color),
             if first_batch { rectangle_count } else { 0 },
             if first_batch { replacement_count } else { 0 },
+            if first_batch { &graphics_draws } else { &[] },
+            &graphics_keys,
             &overlays,
         ));
         glyph_count += self.glyphs.len();
@@ -1198,6 +1399,8 @@ impl DrawResources {
         clear_color: Option<[f32; 4]>,
         rectangle_count: usize,
         replacement_count: usize,
+        graphics: &[GlyphInstance],
+        graphics_keys: &[usize],
         overlays: &[RectInstance],
     ) -> BatchWork {
         let glyph_count = self.glyphs.len();
@@ -1217,6 +1420,17 @@ impl DrawResources {
             "terminal glyph instances",
             &self.glyphs,
         );
+        let graphics_upload = if graphics.is_empty() {
+            UploadWork::default()
+        } else {
+            InstanceBuffer::upload(
+                &mut self.graphics_buffer,
+                device,
+                queue,
+                "terminal graphics instances",
+                graphics,
+            )
+        };
         let overlay_upload = if overlays.is_empty() {
             UploadWork::default()
         } else {
@@ -1277,6 +1491,16 @@ impl DrawResources {
                 }
                 pass.draw(0..6, replacement_count as u32..rectangle_count as u32);
             }
+            if !graphics.is_empty() {
+                pass.set_pipeline(&self.glyph_pipeline);
+                pass.set_vertex_buffer(0, self.graphics_buffer.as_ref().unwrap().buffer.slice(..));
+                for (index, key) in graphics_keys.iter().enumerate() {
+                    if let Some(image) = self.graphics_cache.get(key) {
+                        pass.set_bind_group(0, &image.bind_group, &[]);
+                        pass.draw(0..6, index as u32..index as u32 + 1);
+                    }
+                }
+            }
             if glyph_count != 0 {
                 pass.set_pipeline(&self.glyph_pipeline);
                 pass.set_bind_group(0, &self.glyph_atlas.bind_group, &[]);
@@ -1312,10 +1536,17 @@ impl DrawResources {
         BatchWork {
             buffer_allocations: usize::from(rectangle_upload.allocated)
                 + usize::from(glyph_upload.allocated)
+                + usize::from(graphics_upload.allocated)
                 + usize::from(overlay_upload.allocated),
-            buffer_writes: rectangle_upload.writes + glyph_upload.writes + overlay_upload.writes,
+            buffer_writes: rectangle_upload.writes
+                + glyph_upload.writes
+                + graphics_upload.writes
+                + overlay_upload.writes,
             queue_submissions: 1,
-            buffer_bytes: rectangle_upload.bytes + glyph_upload.bytes + overlay_upload.bytes,
+            buffer_bytes: rectangle_upload.bytes
+                + glyph_upload.bytes
+                + graphics_upload.bytes
+                + overlay_upload.bytes,
             buffer_upload,
             submission,
         }
@@ -1336,6 +1567,15 @@ fn emit_glyph_geometry_sample(sample: GlyphGeometrySample) {
         sample.quad_y_start,
         sample.quad_y_end,
     ));
+}
+
+fn valid_graphics_image(image: &terminal_core::GraphicsImage) -> bool {
+    image.width != 0
+        && image.height != 0
+        && (image.width as usize)
+            .checked_mul(image.height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            == Some(image.rgba.len())
 }
 
 fn instance_buffer_capacity(required: usize) -> usize {
@@ -2221,6 +2461,288 @@ mod tests {
                 render_native_frame(opacity, format);
             }
         }
+    }
+
+    #[test]
+    #[ignore = "requires a native GPU adapter"]
+    fn native_gpu_kitty_graphics_alpha_scale_and_pane_clip() {
+        #[cfg(target_os = "linux")]
+        let _gpu_test = super::native_gpu_test_guard();
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&crate::renderer_device_descriptor()))
+                .unwrap();
+        let size = SurfaceSize::new(32, 16).unwrap();
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Kitty graphics readback target"),
+            size: wgpu::Extent3d {
+                width: size.width(),
+                height: size.height(),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let terminal = TerminalState::new(TerminalDimensions::new(4, 2).unwrap());
+        let mut data = TerminalRenderData::from_terminal(&terminal);
+        data.surface_background = crate::Rgba([0.0, 0.0, 0.0, 0.0]);
+        data.cells.clear();
+        data.cursor = None;
+        data.graphics.push(terminal_core::GraphicsPlacement {
+            image: std::sync::Arc::new(terminal_core::GraphicsImage {
+                width: 1,
+                height: 1,
+                rgba: [255, 0, 0, 128].as_slice().into(),
+            }),
+            column: 0,
+            row: 0,
+            pixel_offset_x: 4,
+            pixel_offset_y: 0,
+            columns: 2,
+            rows: 2,
+        });
+        let mut resources = DrawResources::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+        let mut fonts = FontSystem::load_system(FontRequest::default()).unwrap();
+        resources.draw_pane(
+            &device,
+            &queue,
+            FrameContext {
+                target: &view,
+                surface_size: size,
+                cell_metrics: crate::CellMetrics::from_physical(8, 8, 8.0),
+                ui: &crate::RenderTheme::default().ui,
+            },
+            &data,
+            &mut fonts,
+            PaneDraw {
+                rect: [0, 0, 8, 8],
+                clear: true,
+                focused_border: false,
+                text_offset: [0.0; 2],
+                rectangles: &[],
+            },
+        );
+        let row_bytes = size.width().div_ceil(64) * 256;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Kitty graphics readback buffer"),
+            size: (row_bytes * size.height()) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row_bytes),
+                    rows_per_image: Some(size.height()),
+                },
+            },
+            texture.size(),
+        );
+        queue.submit(Some(encoder.finish()));
+        let slice = readback.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            sender.send(result).unwrap()
+        });
+        device.poll(wgpu::PollType::wait()).unwrap();
+        receiver.recv().unwrap().unwrap();
+        let bytes = slice.get_mapped_range();
+        let pixel = |x: usize, y: usize| {
+            let offset = (y * row_bytes as usize) + x * 4;
+            [
+                bytes[offset],
+                bytes[offset + 1],
+                bytes[offset + 2],
+                bytes[offset + 3],
+            ]
+        };
+        assert_eq!(pixel(3, 3), [0, 0, 0, 0]);
+        assert_eq!(pixel(4, 3), [128, 0, 0, 128]);
+        assert_eq!(pixel(7, 7), [128, 0, 0, 128]);
+        assert_eq!(pixel(9, 3), [0, 0, 0, 0]);
+        drop(bytes);
+        readback.unmap();
+        assert_eq!(resources.graphics_cache.len(), 1);
+        resources.prepare_graphics_frame(&device, &queue, &[]);
+        assert!(resources.graphics_cache.is_empty());
+        assert_eq!(resources.graphics_cache_bytes, 0);
+
+        let mut cleared_data = TerminalRenderData::from_terminal(&terminal);
+        cleared_data.surface_background = crate::Rgba([0.0, 0.0, 0.0, 0.0]);
+        cleared_data.cells.clear();
+        cleared_data.cursor = None;
+        resources.draw_pane(
+            &device,
+            &queue,
+            FrameContext {
+                target: &view,
+                surface_size: size,
+                cell_metrics: crate::CellMetrics::from_physical(8, 8, 8.0),
+                ui: &crate::RenderTheme::default().ui,
+            },
+            &cleared_data,
+            &mut fonts,
+            PaneDraw {
+                rect: [0, 0, size.width(), size.height()],
+                clear: true,
+                focused_border: false,
+                text_offset: [0.0; 2],
+                rectangles: &[],
+            },
+        );
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row_bytes),
+                    rows_per_image: Some(size.height()),
+                },
+            },
+            texture.size(),
+        );
+        queue.submit(Some(encoder.finish()));
+        let slice = readback.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            sender.send(result).unwrap()
+        });
+        device.poll(wgpu::PollType::wait()).unwrap();
+        receiver.recv().unwrap().unwrap();
+        let bytes = slice.get_mapped_range();
+        assert_eq!(
+            &bytes[(4 * row_bytes + 4 * 4) as usize..][..4],
+            &[0, 0, 0, 0]
+        );
+        drop(bytes);
+        readback.unmap();
+
+        let large_image = std::sync::Arc::new(terminal_core::GraphicsImage {
+            width: 2048,
+            height: 2048,
+            rgba: [0, 255, 0, 255].repeat(2048 * 2048).into(),
+        });
+        let second_image = std::sync::Arc::new(terminal_core::GraphicsImage {
+            width: 1,
+            height: 1,
+            rgba: [0, 0, 255, 255].as_slice().into(),
+        });
+        let mut first_pane = TerminalRenderData::from_terminal(&terminal);
+        first_pane.surface_background = crate::Rgba([0.0, 0.0, 0.0, 0.0]);
+        first_pane.cells.clear();
+        first_pane.cursor = None;
+        first_pane.graphics.push(terminal_core::GraphicsPlacement {
+            image: large_image.clone(),
+            column: 0,
+            row: 0,
+            pixel_offset_x: 0,
+            pixel_offset_y: 0,
+            columns: 1,
+            rows: 1,
+        });
+        let mut second_pane = TerminalRenderData::from_terminal(&terminal);
+        second_pane.surface_background = crate::Rgba([0.0, 0.0, 0.0, 0.0]);
+        second_pane.cells.clear();
+        second_pane.cursor = None;
+        second_pane.graphics.push(terminal_core::GraphicsPlacement {
+            image: second_image.clone(),
+            column: 0,
+            row: 0,
+            pixel_offset_x: 0,
+            pixel_offset_y: 0,
+            columns: 1,
+            rows: 1,
+        });
+        resources.prepare_graphics_frame(&device, &queue, &[large_image, second_image]);
+        assert_eq!(resources.graphics_cache.len(), 2);
+        assert!(resources.graphics_cache_bytes > super::GRAPHICS_CACHE_LIMIT);
+        let graphics_metrics = crate::CellMetrics::from_physical(8, 8, 8.0);
+        for (pane_data, rect, clear) in [
+            (&first_pane, [0, 0, 8, 8], true),
+            (&second_pane, [8, 0, 8, 8], false),
+        ] {
+            resources.draw_pane(
+                &device,
+                &queue,
+                FrameContext {
+                    target: &view,
+                    surface_size: size,
+                    cell_metrics: graphics_metrics,
+                    ui: &crate::RenderTheme::default().ui,
+                },
+                pane_data,
+                &mut fonts,
+                PaneDraw {
+                    rect,
+                    clear,
+                    focused_border: false,
+                    text_offset: [0.0; 2],
+                    rectangles: &[],
+                },
+            );
+        }
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row_bytes),
+                    rows_per_image: Some(size.height()),
+                },
+            },
+            texture.size(),
+        );
+        queue.submit(Some(encoder.finish()));
+        let slice = readback.slice(..);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            sender.send(result).unwrap()
+        });
+        device.poll(wgpu::PollType::wait()).unwrap();
+        receiver.recv().unwrap().unwrap();
+        let bytes = slice.get_mapped_range();
+        let pixel = |x: usize| {
+            let offset = 4 * row_bytes as usize + x * 4;
+            [
+                bytes[offset],
+                bytes[offset + 1],
+                bytes[offset + 2],
+                bytes[offset + 3],
+            ]
+        };
+        assert_eq!(pixel(4), [0, 255, 0, 255]);
+        assert_eq!(pixel(12), [0, 0, 255, 255]);
+        drop(bytes);
+        readback.unmap();
     }
 
     #[test]

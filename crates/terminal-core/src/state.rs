@@ -1,7 +1,9 @@
+use std::sync::Arc;
 use std::{error::Error, fmt};
 
 use unicode_width::UnicodeWidthChar;
 
+use crate::graphics::GraphicsPlacementSpec;
 use crate::palette::{DEFAULT_ANSI_COLORS, default_indexed_color};
 use crate::reply::{DefaultColorChannel, PendingReplies};
 use crate::screens::{ScreenKind, ScreenSet};
@@ -12,6 +14,11 @@ use crate::{
     TerminalDimensions, TerminalModes, TerminalReply, TextIntensity, UnderlineStyle,
     VerticalScrollingMargins,
 };
+use crate::{GraphicsImage, GraphicsPlacement};
+
+const MAX_GRAPHICS_BYTES: usize = 16 * 1024 * 1024;
+const MAX_GRAPHICS_IMAGES: usize = 256;
+const MAX_GRAPHICS_PLACEMENTS: usize = 1024;
 
 /// Failure to print a character through the terminal semantic boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -185,6 +192,9 @@ pub struct TerminalState {
     targets: std::collections::HashMap<u64, String>,
     current_target: Option<u64>,
     next_target_id: u64,
+    graphics_images: std::collections::HashMap<u32, Arc<GraphicsImage>>,
+    graphics_placements: Vec<(ScreenKind, u32, Option<u32>, GraphicsPlacement)>,
+    graphics_replies: Vec<Vec<u8>>,
 }
 
 impl TerminalState {
@@ -211,6 +221,7 @@ impl TerminalState {
         }) {
             self.clear_selection();
         }
+        self.erase_scrollback_graphics();
         self.screen.erase_scrollback();
         self.reconcile_copy_mode();
     }
@@ -363,6 +374,9 @@ impl TerminalState {
             targets: std::collections::HashMap::new(),
             current_target: None,
             next_target_id: 0,
+            graphics_images: std::collections::HashMap::new(),
+            graphics_placements: Vec::new(),
+            graphics_replies: Vec::new(),
         }
     }
 
@@ -374,6 +388,247 @@ impl TerminalState {
     /// Returns read-only access to the active screen.
     pub fn screen(&self) -> &ScreenGrid {
         &self.screen
+    }
+
+    /// Returns image placements intersecting the active viewport.
+    pub fn graphics_placements(&self) -> Vec<GraphicsPlacement> {
+        let rows = self.dimensions().rows() as u32;
+        let columns = self.dimensions().columns() as u32;
+        let active_screen = self.active_screen();
+        let first_row = self.screen.selection_history_origin()
+            + self.scrollback_len().saturating_sub(self.viewport_offset());
+        self.graphics_placements
+            .iter()
+            .filter_map(|(screen, _, _, placement)| {
+                if *screen != active_screen {
+                    return None;
+                }
+                let relative_row = placement.row as i64 - first_row as i64;
+                if (placement.rows != 0 && relative_row + i64::from(placement.rows) <= 0)
+                    || relative_row >= i64::from(rows)
+                    || placement.column >= columns
+                {
+                    return None;
+                }
+                let mut placement = placement.clone();
+                placement.row = relative_row.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+                Some(placement)
+            })
+            .collect()
+    }
+
+    pub(crate) fn set_graphics_image(&mut self, id: u32, image: GraphicsImage) -> bool {
+        let bytes = image.rgba.len();
+        let expected = u64::from(image.width)
+            .checked_mul(u64::from(image.height))
+            .and_then(|pixels| pixels.checked_mul(4))
+            .and_then(|bytes| usize::try_from(bytes).ok());
+        if image.width == 0
+            || image.height == 0
+            || expected != Some(bytes)
+            || bytes > MAX_GRAPHICS_BYTES
+        {
+            return false;
+        }
+        let used = self
+            .graphics_images
+            .values()
+            .map(|image| image.rgba.len())
+            .sum::<usize>();
+        let replaced = self
+            .graphics_images
+            .get(&id)
+            .map_or(0, |image| image.rgba.len());
+        if used.saturating_sub(replaced).saturating_add(bytes) > MAX_GRAPHICS_BYTES
+            || (replaced == 0 && self.graphics_images.len() >= MAX_GRAPHICS_IMAGES)
+        {
+            return false;
+        }
+        let image = Arc::new(image);
+        self.graphics_placements
+            .retain(|(_, image_id, _, _)| *image_id != id);
+        self.graphics_images.insert(id, image.clone());
+        true
+    }
+
+    pub(crate) fn place_graphics_image(
+        &mut self,
+        id: u32,
+        placement_id: Option<u32>,
+        spec: GraphicsPlacementSpec,
+    ) -> bool {
+        let Some(image) = self.graphics_images.get(&id).cloned() else {
+            return false;
+        };
+        self.graphics_placements
+            .retain(|(_, image_id, stored_placement_id, _)| {
+                *image_id != id || *stored_placement_id != placement_id
+            });
+        if self.graphics_placements.len() >= MAX_GRAPHICS_PLACEMENTS {
+            self.graphics_placements.remove(0);
+        }
+        let row =
+            (self.screen.selection_history_origin() + self.scrollback_len() + spec.row as usize)
+                .min(u32::MAX as usize) as u32;
+        self.graphics_placements.push((
+            self.active_screen(),
+            id,
+            placement_id,
+            GraphicsPlacement {
+                image,
+                column: spec.column,
+                row: row.min(i32::MAX as u32) as i32,
+                pixel_offset_x: spec.pixel_offset_x,
+                pixel_offset_y: spec.pixel_offset_y,
+                columns: spec.columns,
+                rows: spec.rows,
+            },
+        ));
+        true
+    }
+
+    pub(crate) fn has_graphics_image(&self, id: u32) -> bool {
+        self.graphics_images.contains_key(&id)
+    }
+
+    pub(crate) fn has_placed_graphics_image(&self, id: u32) -> bool {
+        self.graphics_placements
+            .iter()
+            .any(|(_, image_id, _, _)| *image_id == id)
+    }
+
+    pub(crate) fn graphics_image_dimensions(&self, id: u32) -> Option<(u32, u32)> {
+        self.graphics_images
+            .get(&id)
+            .map(|image| (image.width, image.height))
+    }
+
+    pub(crate) fn delete_graphics(
+        &mut self,
+        id: Option<u32>,
+        placement_id: Option<u32>,
+        selector: Option<u8>,
+    ) {
+        let active_screen = self.active_screen();
+        match selector {
+            Some(b'a') => self
+                .graphics_placements
+                .retain(|(screen, _, _, _)| *screen != active_screen),
+            Some(b'A') => {
+                self.graphics_images.clear();
+                self.graphics_placements.clear();
+            }
+            Some(b'p') => self
+                .graphics_placements
+                .retain(|(screen, image_id, stored_id, _)| {
+                    let screen_matches = *screen == active_screen;
+                    let image_matches = id.is_none_or(|id| *image_id == id);
+                    !(screen_matches && image_matches && *stored_id == placement_id)
+                }),
+            Some(b'i' | b'I') if id.is_some() => {
+                let id = id.unwrap();
+                self.graphics_images.remove(&id);
+                self.graphics_placements
+                    .retain(|(_, image_id, _, _)| *image_id != id);
+            }
+            Some(b'i' | b'I') => {
+                self.graphics_images.clear();
+                self.graphics_placements.clear();
+            }
+            None if id.is_some() => {
+                let id = id.unwrap();
+                self.graphics_images.remove(&id);
+                self.graphics_placements
+                    .retain(|(_, image_id, _, _)| *image_id != id);
+            }
+            None => self
+                .graphics_placements
+                .retain(|(screen, _, _, _)| *screen != active_screen),
+            Some(_) => {}
+        }
+    }
+
+    fn erase_graphics_cells(&mut self, start: usize, end: usize) {
+        if start >= end {
+            return;
+        }
+        let columns = self.dimensions().columns();
+        let active_screen = self.active_screen();
+        let live_origin = self.screen.selection_history_origin() + self.scrollback_len();
+        let first_erased_row = start / columns;
+        let last_erased_row = (end - 1) / columns;
+        let first_erased_column = start % columns;
+        let end_erased_column = if end.is_multiple_of(columns) {
+            columns
+        } else {
+            end % columns
+        };
+
+        self.graphics_placements
+            .retain(|(screen, _, _, placement)| {
+                if *screen != active_screen {
+                    return true;
+                }
+                let placement_row = placement.row.max(0) as usize;
+                let placement_rows = if placement.rows == 0 {
+                    placement.image.height.saturating_add(15) as usize / 16
+                } else {
+                    placement.rows as usize
+                }
+                .max(1);
+                let placement_end_row = placement_row.saturating_add(placement_rows);
+                let placement_columns = if placement.columns == 0 {
+                    placement.image.width.saturating_add(7) / 8
+                } else {
+                    placement.columns
+                }
+                .max(1) as usize;
+                let placement_start_column = placement.column as usize;
+                let placement_end_column = placement_start_column.saturating_add(placement_columns);
+
+                (first_erased_row..=last_erased_row).all(|row| {
+                    let absolute_row = live_origin.saturating_add(row);
+                    if absolute_row < placement_row || absolute_row >= placement_end_row {
+                        return true;
+                    }
+                    let erase_start_column = if row == first_erased_row {
+                        first_erased_column
+                    } else {
+                        0
+                    };
+                    let erase_end_column = if row == last_erased_row {
+                        end_erased_column
+                    } else {
+                        columns
+                    };
+                    erase_start_column >= placement_end_column
+                        || placement_start_column >= erase_end_column
+                })
+            });
+    }
+
+    fn erase_scrollback_graphics(&mut self) {
+        if self.active_screen() != ScreenKind::Primary {
+            return;
+        }
+        let active_screen = self.active_screen();
+        let live_origin = self.screen.selection_history_origin() + self.scrollback_len();
+        self.graphics_placements
+            .retain(|(screen, _, _, placement)| {
+                *screen != active_screen || placement.row.max(0) as usize >= live_origin
+            });
+    }
+
+    pub(crate) fn queue_graphics_reply(&mut self, reply: Vec<u8>) {
+        if self.graphics_replies.len() == 16 {
+            self.graphics_replies.remove(0);
+        }
+        self.graphics_replies.push(reply);
+    }
+
+    /// Returns the next protocol reply generated by a graphics query.
+    pub fn take_graphics_reply(&mut self) -> Option<Vec<u8>> {
+        (!self.graphics_replies.is_empty()).then(|| self.graphics_replies.remove(0))
     }
 
     /// Returns the number of historical rows retained from the Primary screen.
@@ -578,6 +833,7 @@ impl TerminalState {
     pub fn enter_alternate_screen_1047(&mut self) {
         self.grapheme_anchor = None;
         self.clear_selection_for_screen_change();
+        self.clear_graphics_screen(ScreenKind::Alternate);
         self.screen.enter_alternate_screen_1047();
         self.sync_keyboard_reporting();
     }
@@ -600,6 +856,7 @@ impl TerminalState {
         if self.active_screen() == ScreenKind::Primary {
             self.clear_selection_for_screen_change();
             self.save_cursor();
+            self.clear_graphics_screen(ScreenKind::Alternate);
             self.screen.enter_alternate_screen_1047();
             self.sync_keyboard_reporting();
         }
@@ -616,6 +873,11 @@ impl TerminalState {
         self.screen.leave_alternate_screen_1047();
         self.sync_keyboard_reporting();
         self.restore_cursor();
+    }
+
+    fn clear_graphics_screen(&mut self, screen: ScreenKind) {
+        self.graphics_placements
+            .retain(|(placement_screen, _, _, _)| *placement_screen != screen);
     }
 
     /// Returns the active screen's inclusive zero-based vertical scrolling margins.
@@ -1184,6 +1446,7 @@ impl TerminalState {
     /// Clears every active-screen cell without moving the cursor.
     pub fn clear_screen(&mut self) {
         self.grapheme_anchor = None;
+        self.erase_graphics_cells(0, self.dimensions().cell_count());
         self.screen.clear();
         self.screen.set_wrap_pending(false);
     }
@@ -1209,6 +1472,7 @@ impl TerminalState {
         };
 
         self.screen.erase_cells(start, end, blank);
+        self.erase_graphics_cells(start, end);
         self.screen.set_wrap_pending(false);
     }
 
