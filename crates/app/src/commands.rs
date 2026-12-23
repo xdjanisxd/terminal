@@ -74,6 +74,16 @@ pub const COMMANDS: &[CommandInfo] = &[
         in_palette: true,
     },
     CommandInfo {
+        command: Command::PreviousPrompt,
+        name: "Previous Shell Prompt",
+        in_palette: true,
+    },
+    CommandInfo {
+        command: Command::NextPrompt,
+        name: "Next Shell Prompt",
+        in_palette: true,
+    },
+    CommandInfo {
         command: Command::OpenUrlHints,
         name: "URL Hint Mode",
         in_palette: true,

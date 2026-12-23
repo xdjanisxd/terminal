@@ -14,6 +14,8 @@ Terminal is a keyboard-focused, GPU-rendered terminal emulator with tabs, split 
 Mouse text selection [automatically scrolls near pane edges](docs/SELECTION_AUTOSCROLL.md)
 while the left button is held, including with a stationary pointer.
 
+See [Feature ideas](docs/FEATURE_IDEAS.md) for the development backlog and [Configuration](docs/CONFIG.md#motion) for optional cursor animation and smooth wheel scrolling. Programming ligatures are enabled by default for compatible fonts.
+
 ## Installation
 
 Current [GitHub Releases](https://github.com/xdjanisxd/terminal/releases) provide portable Linux x86_64 and ARM64 GNU archives. Recent releases do not include Windows or macOS packages; build from source on those systems using the instructions below. Older releases in the history include Windows and macOS assets, but they are older versions of Terminal. Each current Linux archive contains the `terminal` executable, this README, `config.example.toml`, the MIT license, and Linux desktop installation files. Extract it to a directory you keep; you can run the executable there or put it on PATH. You do not need to copy `config.example.toml`: Terminal uses built-in defaults when no user config exists.
@@ -127,6 +129,8 @@ These are the bindings in `terminal-config` on this branch. Commands without a d
 | `Ctrl+Shift+C` | `copy` | Copy the selection. |
 | `Ctrl+Shift+V` | `paste` | Paste from the clipboard. |
 | `Shift+Insert` (Linux) | `paste` | Paste from the clipboard. |
+| `Ctrl+Shift+PageUp` | `previous_prompt` | Jump to an earlier shell prompt in scrollback. |
+| `Ctrl+Shift+PageDown` | `next_prompt` | Jump to a later prompt or return to live output. |
 | `PageUp` | `page_up` | Scroll one page up on the primary screen. |
 | `PageDown` | `page_down` | Scroll one page down on the primary screen. |
 | `Ctrl+=` | `increase_font_size` | Increase font size. |

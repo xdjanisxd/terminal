@@ -27,10 +27,18 @@ file that is absent restores defaults for live-reloaded settings; other read
 errors, including permission or I/O failures, retain the last valid configuration.
 
 The app reloads valid changes to Linux window opacity, theme, bindings, project palette entries, and shell selection
-while running. Font settings and startup workspace definitions are applied
+while running. Font family, size, bold intensity and startup workspace definitions are applied
 when the app starts; restart after editing those. Runtime font shortcuts change
 the current size without editing the file, and reset returns to the configured
 startup size. Existing running panes are not rebuilt when the file changes.
+
+## Motion
+
+Set `smooth_scrolling = true` in `[window]` to ease local wheel scrolling over
+115 ms. Mouse-reporting programs and alternate-screen applications retain their
+normal input. Selections and overlays use the exact viewport immediately.
+Set `animation = true` in `[cursor]` to ease cursor movement over 75 ms.
+Both are off by default and reload while running.
 
 ## Cursor
 
@@ -220,17 +228,21 @@ provided; any desired flags or launcher arguments must be explicit.
 
 ## Font
 
-`[font]` has three optional fields:
+`[font]` has four optional fields:
 
 | Field | Value | Default |
 | --- | --- | --- |
 | `family` | Name of an installed monospace font | Platform-selected monospace font |
 | `size` | Integer logical pixels from 1 through 256 | `16` |
+| `ligatures` | Shape adjacent programming operators together | `true` |
 | `bold_intensity` | Finite number from `0.75` through `1.25` | `1.0` |
 
 The renderer scales the size for display DPI. A missing or proportional family
 can prevent renderer initialization. The font shortcuts adjust size during the
-current run; editing `[font]` requires a restart.
+current run. Only `ligatures` reloads while running. Use a font with programming
+ligatures such as JetBrains Mono. Runs of up to eight adjacent ASCII operators
+with matching styling can form glyphs such as `=>`, `!=` and `->`. Selection,
+copying and cursor addressing continue to use the original cells.
 
 SGR italic uses the family's native Italic or Oblique face when that face
 covers the text. SGR bold italic looks for the corresponding heavier face and
@@ -406,7 +418,7 @@ The complete command names accepted in a binding are:
 
 | Area | Commands |
 | --- | --- |
-| Clipboard and scrollback | `copy`, `paste`, `page_up`, `page_down`, `toggle_copy_mode` |
+| Clipboard and scrollback | `copy`, `paste`, `page_up`, `page_down`, `previous_prompt`, `next_prompt`, `toggle_copy_mode` |
 | Keyboard selection | `select_left`, `select_right`, `select_word_left`, `select_word_right` |
 | Font | `increase_font_size`, `decrease_font_size`, `reset_font_size` |
 | Pickers and workspaces | `open_palette`, `open_url_hints`, `open_tab_picker`, `save_current_workspace`, `set_pane_startup_command`, `clear_pane_startup_command`, `open_workspace_picker`, `delete_workspace`, `open_target` |
@@ -416,6 +428,25 @@ These are command names, not all default shortcuts. The example has every
 default binding with a short comment. The command palette also lists app
 commands and project actions. `rename_tab` prompts for a local title;
 palette and prompt input do not reach the PTY.
+
+Use `Ctrl+Shift+PageUp` and `Ctrl+Shift+PageDown` or the palette commands
+**Previous Shell Prompt** and **Next Shell Prompt** to navigate relative to
+the top of the primary viewport. Each pane remembers up to 4096 OSC 133;A
+prompt rows in memory. Width changes clear the marks because lines reflow.
+No command text is stored by this feature.
+
+If an older configuration lists explicit bindings, add both entries below.
+Without them the shell receives the modified page keys and may echo `5~` or `6~`.
+
+```toml
+[[bindings]]
+key = "Ctrl+Shift+PageUp"
+command = "previous_prompt"
+
+[[bindings]]
+key = "Ctrl+Shift+PageDown"
+command = "next_prompt"
+```
 
 The `page_up` and `page_down` shortcuts scroll local history on the primary
 screen. On the alternate screen, application input takes over those shortcuts.

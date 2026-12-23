@@ -98,3 +98,39 @@ fn fragmented_reports_and_sessions_remain_independent() {
     assert_eq!(second.shell_title(), Some("Second"));
     assert_eq!(second.working_directory_uri(), Some("file:///second"));
 }
+
+#[test]
+fn prompt_navigation_tracks_scrollback_and_ignores_alternate_screen() {
+    let (mut parser, mut terminal) = session();
+    parser
+        .advance(
+            &mut terminal,
+            b"\x1b]133;A\x07one\r\n1\r\n\x1b]133;A\x07two\r\n2\r\n\x1b]133;A\x07three",
+        )
+        .unwrap();
+    assert!(terminal.previous_prompt());
+    assert_eq!(terminal.viewport_offset(), 1);
+    assert!(terminal.previous_prompt());
+    assert_eq!(terminal.viewport_offset(), 3);
+    assert!(!terminal.previous_prompt());
+    assert!(terminal.next_prompt());
+    assert_eq!(terminal.viewport_offset(), 1);
+    assert!(terminal.next_prompt());
+    assert_eq!(terminal.viewport_offset(), 0);
+    terminal.switch_to_alternate_screen();
+    parser.advance(&mut terminal, b"\x1b]133;A\x07").unwrap();
+    assert!(!terminal.previous_prompt());
+    terminal.switch_to_primary_screen();
+    assert!(terminal.previous_prompt());
+    terminal.resize(TerminalDimensions::new(12, 2).unwrap());
+    assert!(!terminal.previous_prompt());
+}
+
+#[test]
+fn erased_history_does_not_leave_prompt_targets() {
+    let (mut parser, mut terminal) = session();
+    parser
+        .advance(&mut terminal, b"\x1b]133;A\x07one\r\n2\r\n3\x1b[3J\r\n4")
+        .unwrap();
+    assert!(!terminal.previous_prompt());
+}

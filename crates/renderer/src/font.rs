@@ -1344,6 +1344,20 @@ mod tests {
     }
 
     #[test]
+    fn programming_ligatures_use_contextual_glyphs() {
+        let mut system = variable_system(1.);
+        for op in ["=>", "!=", "->"] {
+            let joined = system.shape_text(op, 16.).unwrap();
+            let ids: Vec<_> = joined.glyphs().iter().map(|g| g.glyph_id()).collect();
+            let separate: Vec<_> = op
+                .chars()
+                .map(|ch| system.shape_text(&ch.to_string(), 16.).unwrap().glyphs()[0].glyph_id())
+                .collect();
+            assert_ne!(ids, separate, "{op}");
+        }
+    }
+
+    #[test]
     fn italic_rasterization_preserves_advances_and_separates_style_size_and_weight() {
         for mut system in [fixture_system(), variable_system(1.25)] {
             for size in [12.0, 20.0, 32.0] {

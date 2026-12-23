@@ -915,6 +915,7 @@ impl DrawResources {
         let mut background_count = 0;
         let cell_width = frame.cell_metrics.width() as f32;
         let cell_height = frame.cell_metrics.height() as f32;
+        let content_y = pane[1] as f32 + (data.scroll_shift * cell_height).round();
         self.rectangles.clear();
         self.glyphs.clear();
         self.rectangles
@@ -927,7 +928,7 @@ impl DrawResources {
                     self.rectangles.push(RectInstance {
                         rect: to_clip_rect(
                             pane[0] as f32 + cell.column as f32 * cell_width,
-                            pane[1] as f32 + cell.row as f32 * cell_height,
+                            content_y + cell.row as f32 * cell_height,
                             cell.width as f32 * cell_width,
                             cell_height,
                             frame.surface_size,
@@ -941,7 +942,7 @@ impl DrawResources {
         let replacement_count = background_count;
         for cell in &data.cells {
             let x = pane[0] as f32 + pane_draw.text_offset[0] + cell.column as f32 * cell_width;
-            let y = pane[1] as f32 + pane_draw.text_offset[1] + cell.row as f32 * cell_height;
+            let y = content_y + pane_draw.text_offset[1] + cell.row as f32 * cell_height;
             let width = cell.width as f32 * cell_width;
             if !transparent && cell.background != data.surface_background {
                 self.rectangles.push(RectInstance {
@@ -1000,8 +1001,8 @@ impl DrawResources {
             };
             overlays.push(RectInstance {
                 rect: to_clip_rect(
-                    pane[0] as f32 + cursor.column as f32 * cell_width + x,
-                    pane[1] as f32 + cursor.row as f32 * cell_height + y,
+                    pane[0] as f32 + (cursor.column as f32 + data.cursor_shift[0]) * cell_width + x,
+                    pane[1] as f32 + (cursor.row as f32 + data.cursor_shift[1]) * cell_height + y,
                     width,
                     height,
                     frame.surface_size,
@@ -1151,9 +1152,8 @@ impl DrawResources {
             let x = pane[0] as f32
                 + placement.column as f32 * cell_width
                 + placement.pixel_offset_x as f32;
-            let y = pane[1] as f32
-                + placement.row as f32 * cell_height
-                + placement.pixel_offset_y as f32;
+            let y =
+                content_y + placement.row as f32 * cell_height + placement.pixel_offset_y as f32;
             if x >= (pane[0] + pane[2]) as f32
                 || y >= (pane[1] + pane[3]) as f32
                 || x + width <= pane[0] as f32
@@ -1181,7 +1181,7 @@ impl DrawResources {
                 continue;
             }
             let x = pane[0] as f32 + pane_draw.text_offset[0] + cell.column as f32 * cell_width;
-            let y = pane[1] as f32 + pane_draw.text_offset[1] + cell.row as f32 * cell_height;
+            let y = content_y + pane_draw.text_offset[1] + cell.row as f32 * cell_height;
             let width = cell.width as f32 * cell_width;
             if (cell.character == ' ' && cell.text.as_str().len() == 1) || cell.character == '\0' {
                 continue;
@@ -1200,7 +1200,13 @@ impl DrawResources {
             let advance: f32 = shaped.glyphs().iter().map(|glyph| glyph.advance()).sum();
             let mut pen = 0.0;
             for shaped_glyph in shaped.glyphs() {
-                let glyph_pen = pen;
+                // Programming fonts can substitute several contextual glyphs
+                // for an operator. Anchor each ASCII cluster to its grid column.
+                let glyph_pen = if cell.width > 1 && cell.text.as_str().is_ascii() {
+                    shaped_glyph.cluster_range().start as f32 * cell_width
+                } else {
+                    pen
+                };
                 pen += shaped_glyph.advance();
                 let key = GpuGlyphKey {
                     face: shaped_glyph.face_cache_identity(),
@@ -2289,6 +2295,90 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a GPU and JetBrainsMono Nerd Font Mono"]
+    fn native_gpu_operator_and_motion_pixels() {
+        #[cfg(target_os = "linux")]
+        let _gpu_test = super::native_gpu_test_guard();
+        const WIDTH: u32 = 128;
+        const HEIGHT: u32 = 128;
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&crate::renderer_device_descriptor()))
+                .unwrap();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("operator and motion target"),
+            size: wgpu::Extent3d {
+                width: WIDTH,
+                height: HEIGHT,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target = texture.create_view(&Default::default());
+        let mut fonts =
+            FontSystem::load_system(FontRequest::Family("JetBrainsMono Nerd Font Mono".into()))
+                .unwrap();
+        let theme = crate::RenderTheme::default();
+        let mut resources = DrawResources::new(&device, format);
+        let metrics = fonts.cell_metrics(1., 16.).unwrap();
+        let mut render = |data: &TerminalRenderData| {
+            resources.draw(
+                &device,
+                &queue,
+                FrameContext {
+                    target: &target,
+                    surface_size: SurfaceSize::new(WIDTH, HEIGHT).unwrap(),
+                    cell_metrics: metrics,
+                    ui: &theme.ui,
+                },
+                data,
+                &mut fonts,
+            );
+            read_rgba(&device, &queue, &texture)
+        };
+        let mut state = TerminalState::new(TerminalDimensions::new(8, 4).unwrap());
+        terminal_core::TerminalParser::new()
+            .advance(&mut state, b" =>")
+            .unwrap();
+        let mut data = TerminalRenderData::from_terminal(&state);
+        let plain = render(&data);
+        crate::ligatures::group(&mut data.cells);
+        let joined = render(&data);
+        assert!(plain != joined);
+        let w = metrics.width();
+        let h = metrics.height();
+        let pixel = |frame: &[u8], x, y| {
+            let i = ((y * WIDTH + x) * 4) as usize;
+            <[u8; 4]>::try_from(&frame[i..i + 4]).unwrap()
+        };
+        let bg = pixel(&joined, 0, 0);
+        for col in [1, 2] {
+            assert!((0..h).any(|y| (col * w..(col + 1) * w).any(|x| pixel(&joined, x, y) != bg)));
+        }
+        data.cursor_shift = [0.5, 0.5];
+        let moved = render(&data);
+        assert_ne!(pixel(&joined, 3 * w, 0), bg);
+        assert_eq!(pixel(&moved, 3 * w, 0), bg);
+        assert_ne!(pixel(&moved, 4 * w, h), bg);
+        data.cursor = None;
+        data.scroll_shift = -0.5;
+        let shifted = render(&data);
+        let dy = (h as f32 * 0.5).round() as u32;
+        for y in 0..h - dy {
+            for x in w..3 * w {
+                assert_eq!(pixel(&shifted, x, y), pixel(&joined, x, y + dy));
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires a GPU and JetBrainsMono Nerd Font Mono Regular, Bold, Italic and Bold Italic"]
     fn native_gpu_italic_styles_share_baseline_and_clip_to_cells() {
         #[cfg(target_os = "linux")]
@@ -2831,6 +2921,7 @@ mod tests {
                             &theme,
                             opacity,
                             transparent,
+                            None,
                         );
                         for (index, (data, rect, focused_border)) in data.iter().enumerate() {
                             resources.draw_pane(

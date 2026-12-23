@@ -476,6 +476,8 @@ pub enum Command {
     Paste,
     PageUp,
     PageDown,
+    PreviousPrompt,
+    NextPrompt,
     IncreaseFontSize,
     DecreaseFontSize,
     ResetFontSize,
@@ -553,6 +555,7 @@ impl Default for TerminalConfig {
 /// Cursor shape and blink defaults used when no application override is active.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CursorConfig {
+    pub animation: bool,
     pub shape: CursorShape,
     pub blinking: bool,
 }
@@ -569,6 +572,7 @@ pub enum CursorShape {
 impl Default for CursorConfig {
     fn default() -> Self {
         Self {
+            animation: false,
             shape: CursorShape::Block,
             blinking: false,
         }
@@ -582,6 +586,7 @@ pub struct WindowConfig {
     pub transparent_background_colors: bool,
     pub blur: bool,
     pub confirm_close: bool,
+    pub smooth_scrolling: bool,
 }
 
 impl Default for WindowConfig {
@@ -591,6 +596,7 @@ impl Default for WindowConfig {
             transparent_background_colors: true,
             blur: false,
             confirm_close: true,
+            smooth_scrolling: false,
         }
     }
 }
@@ -613,6 +619,7 @@ pub struct FontConfig {
     pub family: Option<String>,
     pub size: u16,
     pub bold_intensity: f32,
+    pub ligatures: bool,
 }
 
 impl Default for FontConfig {
@@ -621,6 +628,7 @@ impl Default for FontConfig {
             family: None,
             size: 16,
             bold_intensity: 1.0,
+            ligatures: true,
         }
     }
 }
@@ -651,6 +659,8 @@ impl Default for Config {
                 ("Shift+Insert", Command::Paste),
                 ("PageUp", Command::PageUp),
                 ("PageDown", Command::PageDown),
+                ("Ctrl+Shift+PageUp", Command::PreviousPrompt),
+                ("Ctrl+Shift+PageDown", Command::NextPrompt),
                 ("Ctrl+=", Command::IncreaseFontSize),
                 ("Ctrl+Shift+=", Command::IncreaseFontSize),
                 ("Ctrl+-", Command::DecreaseFontSize),
@@ -720,6 +730,7 @@ impl Config {
         if let Some(window) = raw.window {
             config.window.blur = window.blur.unwrap_or(false);
             config.window.confirm_close = window.confirm_close.unwrap_or(true);
+            config.window.smooth_scrolling = window.smooth_scrolling.unwrap_or(false);
             if let Some(transparent) = window.transparent_background_colors {
                 config.window.transparent_background_colors = transparent;
             }
@@ -754,6 +765,7 @@ impl Config {
             config.shell = Some(shell);
         }
         if let Some(font) = raw.font {
+            config.font.ligatures = font.ligatures.unwrap_or(true);
             if let Some(intensity) = font.bold_intensity {
                 if !intensity.is_finite() || !(0.75..=1.25).contains(&intensity) {
                     return Err(ConfigError(
@@ -780,6 +792,7 @@ impl Config {
             }
         }
         if let Some(cursor) = raw.cursor {
+            config.cursor.animation = cursor.animation.unwrap_or(false);
             config.cursor.shape = cursor.shape.unwrap_or_default();
             config.cursor.blinking = cursor.blinking.unwrap_or(false);
         }
@@ -1016,6 +1029,7 @@ struct RawTerminal {
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct RawCursor {
+    animation: Option<bool>,
     shape: Option<CursorShape>,
     blinking: Option<bool>,
 }
@@ -1027,6 +1041,7 @@ struct RawWindow {
     transparent_background_colors: Option<bool>,
     blur: Option<bool>,
     confirm_close: Option<bool>,
+    smooth_scrolling: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1035,6 +1050,7 @@ struct RawFont {
     family: Option<String>,
     size: Option<i64>,
     bold_intensity: Option<f64>,
+    ligatures: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1513,6 +1529,19 @@ args = ["-NoLogo", "two words", "", "'literal'"]
         });
         assert_eq!(config, defaults);
     }
+    #[test]
+    fn motion_and_ligature_settings() {
+        let defaults = Config::parse("").unwrap();
+        assert!(defaults.font.ligatures);
+        assert!(!defaults.cursor.animation && !defaults.window.smooth_scrolling);
+        let config = Config::parse(
+            "[font]\nligatures=false\n[cursor]\nanimation=true\n[window]\nsmooth_scrolling=true",
+        )
+        .unwrap();
+        assert!(!config.font.ligatures);
+        assert!(config.cursor.animation && config.window.smooth_scrolling);
+    }
+
     #[test]
     fn font_defaults_and_partial_settings() {
         assert_eq!(Config::parse("").unwrap().font, FontConfig::default());

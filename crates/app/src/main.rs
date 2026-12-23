@@ -1168,6 +1168,9 @@ impl Application {
                         runtime.inherited_cwd = None;
                     }
                 }
+                if config.font.ligatures != self.config.font.ligatures {
+                    self.invalidate_frame();
+                }
                 if config.window != self.config.window {
                     if config.window.blur != self.config.window.blur
                         && let Some(effects) = self.window_effects.as_mut()
@@ -1431,6 +1434,9 @@ impl Application {
         self.inactive_panes.insert(current, old);
         self.keyboard.clear();
         self.active_runtime_pane = next;
+        if let Some(renderer) = &mut self.renderer {
+            renderer.reset_motion();
+        }
         self.selection_dragging = false;
         self.scrollbar_drag = None;
         self.scrollbar_click_held = false;
@@ -1618,11 +1624,12 @@ impl Application {
                 }
                 Err(error) => eprintln!("could not paste clipboard text: {error}"),
             },
-            Command::PageUp | Command::PageDown => {
-                let changed = if command == Command::PageUp {
-                    self.terminal.page_up()
-                } else {
-                    self.terminal.page_down()
+            Command::PageUp | Command::PageDown | Command::PreviousPrompt | Command::NextPrompt => {
+                let changed = match command {
+                    Command::PageUp => self.terminal.page_up(),
+                    Command::PageDown => self.terminal.page_down(),
+                    Command::PreviousPrompt => self.terminal.previous_prompt(),
+                    _ => self.terminal.next_prompt(),
                 };
                 if changed {
                     self.invalidate_frame();
@@ -2216,9 +2223,11 @@ impl Application {
                 Command::OpenUrlHints | Command::OpenFileHints => {
                     url_hints::enabled(&self.terminal)
                 }
-                Command::PageUp | Command::PageDown | Command::ToggleCopyMode => {
-                    self.terminal.active_screen() == ScreenKind::Primary
-                }
+                Command::PageUp
+                | Command::PageDown
+                | Command::PreviousPrompt
+                | Command::NextPrompt
+                | Command::ToggleCopyMode => self.terminal.active_screen() == ScreenKind::Primary,
                 _ => true,
             }
         })
@@ -2810,8 +2819,10 @@ impl Application {
             })
             .collect();
         drop(ui_stage);
+        renderer.set_text_options(self.config.cursor.animation, self.config.font.ligatures);
         renderer.set_cursor_blink_visible(self.cursor_blink.visible);
         let outcome = renderer.redraw_panes(&panes, overlay.as_ref(), show_copy_confirmation);
+        let animating = renderer.animation_active();
         if matches!(
             outcome,
             RedrawOutcome::Presented | RedrawOutcome::PresentedSuboptimal
@@ -2846,7 +2857,7 @@ impl Application {
                 if outcome == RedrawOutcome::PresentedSuboptimal {
                     self.recovery_redraw.begin();
                 }
-                if self.recovery_redraw.presented() {
+                if self.recovery_redraw.presented() || animating {
                     self.invalidate_frame();
                 }
             }
@@ -4065,12 +4076,18 @@ impl ApplicationHandler<PtyWake> for Application {
                             return;
                         }
                         self.alternate_scroll_remainder = 0.0;
+                        let old = self.terminal.viewport_offset();
                         if scroll_terminal_for_wheel(
                             &mut self.terminal,
                             delta,
                             metrics.height(),
                             &mut self.wheel_remainder,
                         ) {
+                            if self.config.window.smooth_scrolling
+                                && let Some(renderer) = &mut self.renderer
+                            {
+                                renderer.animate_wheel(old, self.terminal.viewport_offset());
+                            }
                             self.invalidate_frame();
                         }
                     } else {
@@ -7709,6 +7726,26 @@ mod tests {
         assert!(!app.expire_synchronized_updates(deadline, true));
         assert_eq!(app.terminal.screen().cell(0, 0).unwrap().character(), 'A');
         assert_eq!(app.terminal.screen().cell(0, 1).unwrap().character(), ' ');
+    }
+
+    #[test]
+    fn prompt_commands_navigate_pty_output() {
+        let mut app = Application::default();
+        app.terminal.resize(TerminalDimensions::new(8, 2).unwrap());
+        app.handle_pty_event(PtyWorkerEvent::Output(PtyOutput::Bytes(
+            b"\x1b]133;A\x07one\r\n2\r\n3\r\n\x1b]133;A\x07two".to_vec(),
+        )));
+        app.config = Config::parse(include_str!("../../../config.example.toml")).unwrap();
+        app.modifiers = ModifiersState::CONTROL | ModifiersState::SHIFT;
+        for (code, expected, offset) in [
+            (KeyCode::PageUp, Command::PreviousPrompt, 2),
+            (KeyCode::PageDown, Command::NextPrompt, 0),
+        ] {
+            let command = app.terminal_command(PhysicalKey::Code(code)).unwrap();
+            assert_eq!(command, expected);
+            app.dispatch_command(command);
+            assert_eq!(app.terminal.viewport_offset(), offset);
+        }
     }
 
     #[test]

@@ -189,6 +189,8 @@ pub struct TerminalState {
     shell_title_version: u64,
     working_directory_uri: Option<String>,
     shell_prompt_version: u64,
+    // Absolute primary rows, in the same coordinate space as selections.
+    prompt_rows: std::collections::VecDeque<usize>,
     targets: std::collections::HashMap<u64, String>,
     current_target: Option<u64>,
     next_target_id: u64,
@@ -221,6 +223,7 @@ impl TerminalState {
         }) {
             self.clear_selection();
         }
+        self.prompt_rows.retain(|&row| row >= live_origin);
         self.erase_scrollback_graphics();
         self.screen.erase_scrollback();
         self.reconcile_copy_mode();
@@ -300,6 +303,52 @@ impl TerminalState {
 
     pub(crate) fn mark_shell_prompt(&mut self) {
         self.shell_prompt_version = self.shell_prompt_version.wrapping_add(1);
+        if self.active_screen() == ScreenKind::Primary {
+            let row = self.selection_history_origin() + self.scrollback_len() + self.cursor().row();
+            // A redrawn prompt can replace one at or below this position.
+            while self.prompt_rows.back().is_some_and(|&last| last >= row) {
+                self.prompt_rows.pop_back();
+            }
+            if self.prompt_rows.len() == 4096 {
+                self.prompt_rows.pop_front();
+            }
+            self.prompt_rows.push_back(row);
+        }
+    }
+
+    /// Align the nearest retained prompt above the viewport with its top edge.
+    pub fn previous_prompt(&mut self) -> bool {
+        if self.active_screen() != ScreenKind::Primary {
+            return false;
+        }
+        let origin = self.selection_history_origin();
+        let top = origin + self.scrollback_len() - self.viewport_offset();
+        let Some(&row) = self
+            .prompt_rows
+            .iter()
+            .rev()
+            .find(|&&r| r < top && r >= origin)
+        else {
+            return false;
+        };
+        self.scroll_viewport_rows((top - row) as i32)
+    }
+
+    /// Move to the next prompt, resuming live output after the last history mark.
+    pub fn next_prompt(&mut self) -> bool {
+        if self.viewport_offset() == 0 {
+            return false;
+        }
+        let live = self.selection_history_origin() + self.scrollback_len();
+        let top = live - self.viewport_offset();
+        let row = self
+            .prompt_rows
+            .iter()
+            .copied()
+            .find(|&r| r > top)
+            .unwrap_or(live)
+            .min(live);
+        self.scroll_viewport_rows(-((row - top) as i32))
     }
 
     /// Starts or ends an OSC 8 span. The URI is untrusted terminal data.
@@ -371,6 +420,7 @@ impl TerminalState {
             shell_title_version: 0,
             working_directory_uri: None,
             shell_prompt_version: 0,
+            prompt_rows: Default::default(),
             targets: std::collections::HashMap::new(),
             current_target: None,
             next_target_id: 0,
@@ -392,11 +442,16 @@ impl TerminalState {
 
     /// Returns image placements intersecting the active viewport.
     pub fn graphics_placements(&self) -> Vec<GraphicsPlacement> {
+        self.graphics_at_offset(self.viewport_offset())
+    }
+
+    /// Project an intermediate scrollback view without mutating the live viewport.
+    pub fn graphics_at_offset(&self, offset: usize) -> Vec<GraphicsPlacement> {
         let rows = self.dimensions().rows() as u32;
         let columns = self.dimensions().columns() as u32;
         let active_screen = self.active_screen();
-        let first_row = self.screen.selection_history_origin()
-            + self.scrollback_len().saturating_sub(self.viewport_offset());
+        let first_row =
+            self.screen.selection_history_origin() + self.scrollback_len().saturating_sub(offset);
         self.graphics_placements
             .iter()
             .filter_map(|(screen, _, _, placement)| {
@@ -756,6 +811,20 @@ impl TerminalState {
                 .screen
                 .selection_row_wrap_columns(self.screen.selection_history_origin() + top - 1)
                 != 0
+    }
+
+    /// Read primary history and screen cells for a view between wheel positions.
+    /// The extra bottom row supplies the partially visible edge during scrolling.
+    pub fn scrollback_view_cell(&self, offset: usize, row: usize, column: usize) -> Option<&Cell> {
+        if self.active_screen() != ScreenKind::Primary
+            || row > self.dimensions().rows()
+            || column >= self.dimensions().columns()
+        {
+            return None;
+        }
+        let top = self.scrollback_len().checked_sub(offset)?;
+        self.screen
+            .selection_cell(self.screen.selection_history_origin() + top + row, column)
     }
 
     /// Returns a cell from the current viewport projection.
@@ -1489,6 +1558,10 @@ impl TerminalState {
             return;
         }
         self.grapheme_anchor = None;
+        // A width change reflows logical lines and invalidates physical row marks.
+        if dimensions.columns() != self.dimensions().columns() {
+            self.prompt_rows.clear();
+        }
         self.screen.resize_all(
             dimensions,
             &mut self.selection,
