@@ -16,6 +16,8 @@ while the left button is held, including with a stationary pointer.
 
 See [Feature ideas](docs/FEATURE_IDEAS.md) for the development backlog and [Configuration](docs/CONFIG.md#motion) for optional cursor animation and smooth wheel scrolling. Programming ligatures are enabled by default for compatible fonts.
 
+Use the command palette to try [custom shaders](docs/CONFIG.md#custom-shaders), including CRT, scanlines and glow.
+
 ## Installation
 
 Current [GitHub Releases](https://github.com/xdjanisxd/terminal/releases) provide portable Linux x86_64 and ARM64 GNU archives. Recent releases do not include Windows or macOS packages; build from source on those systems using the instructions below. Older releases in the history include Windows and macOS assets, but they are older versions of Terminal. Each current Linux archive contains the `terminal` executable, this README, `config.example.toml`, the MIT license, and Linux desktop installation files. Extract it to a directory you keep; you can run the executable there or put it on PATH. You do not need to copy `config.example.toml`: Terminal uses built-in defaults when no user config exists.
@@ -126,6 +128,7 @@ These are the bindings in `terminal-config` on this branch. Commands without a d
 
 | Shortcut | Action | Description |
 | --- | --- | --- |
+| `Ctrl+Shift+Y` | `copy_last_output` | [Copy the last completed command output](docs/CONFIG.md#copy-last-output) in an integrated shell. |
 | `Ctrl+Shift+C` | `copy` | Copy the selection. |
 | `Ctrl+Shift+V` | `paste` | Paste from the clipboard. |
 | `Shift+Insert` (Linux) | `paste` | Paste from the clipboard. |

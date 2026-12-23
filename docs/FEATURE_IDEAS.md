@@ -10,6 +10,7 @@ Terminal already provides GPU rendering, tabs, nested split panes, saved workspa
 
 - Cursor animation and smooth wheel scrolling are available and off by default.
 - Programming ligatures are on by default in compatible fonts.
+- Copy Last Output uses shell output markers. Custom WGSL shaders and CRT, scanlines and glow presets are available.
 - Previous and next prompt navigation uses OSC 133;A shell markers.
 
 See [configuration](CONFIG.md) for scope, settings, and shortcuts.
@@ -28,7 +29,7 @@ See [configuration](CONFIG.md) for scope, settings, and shortcuts.
 ### Search and shell integration
 
 - Extend literal scrollback search with regular expressions, case-sensitive and smart-case modes, cross-tab and cross-pane search, scrollbar match markers, and result copying.
-- Expand shell integration to track command boundaries, exit status, duration, and searchable command history. Use this to navigate commands, copy the last command's output, mark failures, and fold or expand command output.
+- Expand shell integration to track command boundaries, exit status, duration, and searchable command history. Use this to navigate commands, mark failures, and fold or expand command output.
 - Add desktop notifications for commands that finish while Terminal is unfocused, with configurable duration thresholds and success/failure distinctions, tab badges, and KDE integration.
 - Add fish shell directory and prompt integration.
 
@@ -37,7 +38,7 @@ See [configuration](CONFIG.md) for scope, settings, and shortcuts.
 ### Visual and rendering ideas
 
 - Add undercurl and further text underline styles.
-- Consider optional cursor trails and GPU shaders for effects such as CRT scanlines or glow.
+- Consider optional cursor trails and animated shader effects.
 - Extend ligature support and verify shaping, fallback, and cell placement across platforms.
 - Add a built-in visual test center for RGB triangle, color wheel, rotating cube, 256-color palette, truecolor gradients, Unicode, emoji, text styles, box drawing, Kitty images, scroll stress, and frame pacing.
 - Add a terminal inspector that reports a cell's character, Unicode code point, colors, font, coordinates, width, and attributes.
@@ -73,6 +74,6 @@ See [configuration](CONFIG.md) for scope, settings, and shortcuts.
 9. Extended ligature coverage and cross-platform validation.
 10. IPC and CLI control.
 11. Persistent sessions and daemon architecture.
-12. Optional GPU shaders.
+12. Animated shader effects.
 
 This ordering is a planning suggestion. It does not establish a release schedule.

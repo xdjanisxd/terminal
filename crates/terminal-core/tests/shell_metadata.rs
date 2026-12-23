@@ -134,3 +134,96 @@ fn erased_history_does_not_leave_prompt_targets() {
         .unwrap();
     assert!(!terminal.previous_prompt());
 }
+
+#[test]
+fn osc_133_c_and_d_capture_unicode_output_without_prompt_text() {
+    let (mut parser, mut terminal) = session();
+    parser
+        .advance(
+            &mut terminal,
+            b"\x1b]133;C\x07h\xC3\xA9llo\r\nsecond\x1b]133;D;0\x07\x1b]133;A\x07next",
+        )
+        .unwrap();
+    assert_eq!(terminal.last_command_output(), Some("héllo\nsecond"));
+}
+
+#[test]
+fn osc_133_command_output_handles_scrollback_and_incremental_sequences() {
+    let (mut parser, mut terminal) = session();
+    parser.advance(&mut terminal, b"\x1b]133;C").unwrap();
+    assert_eq!(terminal.last_command_output(), None);
+    parser
+        .advance(&mut terminal, b"\x07one\r\ntwo\r\nthree\x1b]133;D;7\x07")
+        .unwrap();
+    assert_eq!(terminal.last_command_output(), Some("one\ntwo\nthree"));
+}
+
+#[test]
+fn osc_133_command_output_is_ignored_without_a_primary_start_marker() {
+    let (mut parser, mut terminal) = session();
+    parser
+        .advance(&mut terminal, b"junk\x1b]133;D;0\x07")
+        .unwrap();
+    assert_eq!(terminal.last_command_output(), None);
+    parser
+        .advance(&mut terminal, b"\x1b]133;C\x07primary")
+        .unwrap();
+    terminal.switch_to_alternate_screen();
+    parser.advance(&mut terminal, b"\x1b]133;D;0\x07").unwrap();
+    assert_eq!(terminal.last_command_output(), None);
+}
+
+#[test]
+fn new_commands_and_erased_history_clear_stale_captures() {
+    let (mut parser, mut terminal) = session();
+    parser
+        .advance(&mut terminal, b"\x1b]133;C\x07old\x1b]133;D;0\x07")
+        .unwrap();
+    assert_eq!(terminal.last_command_output(), Some("old"));
+    parser
+        .advance(&mut terminal, b"\x1b]133;C\x07new\x1b[3J\x1b]133;D;1\x07")
+        .unwrap();
+    assert_eq!(terminal.last_command_output(), Some("new"));
+    terminal.hard_reset();
+    assert_eq!(terminal.last_command_output(), None);
+}
+
+#[test]
+fn command_output_preserves_soft_wrap_spaces_and_joins_wrapped_rows() {
+    let (mut parser, mut terminal) = session();
+    parser
+        .advance(&mut terminal, b"\x1b]133;C\x07abcdefg X\x1b]133;D;0\x07")
+        .unwrap();
+    assert_eq!(terminal.last_command_output(), Some("abcdefg X"));
+}
+
+#[test]
+fn command_output_keeps_printed_spaces_and_discards_unfinished_spans() {
+    let (mut parser, mut terminal) = session();
+    parser
+        .advance(
+            &mut terminal,
+            "\x1b]133;C\x07界  \r\n\r\nz\r\n\x1b]133;D\x07".as_bytes(),
+        )
+        .unwrap();
+    assert_eq!(terminal.last_command_output(), Some("界  \n\nz"));
+    parser
+        .advance(
+            &mut terminal,
+            b"\x1b]133;C\x07bad\x1b]133;A\x07prompt\x1b]133;D\x07",
+        )
+        .unwrap();
+    assert_eq!(terminal.last_command_output(), None);
+}
+
+#[test]
+fn oversized_unicode_output_is_unavailable_instead_of_truncated() {
+    let mut terminal = TerminalState::new(TerminalDimensions::new(128, 4).unwrap());
+    let mut parser = TerminalParser::new();
+    parser.advance(&mut terminal, b"\x1b]133;C\x07").unwrap();
+    parser
+        .advance(&mut terminal, "€".repeat(90_000).as_bytes())
+        .unwrap();
+    parser.advance(&mut terminal, b"\x1b]133;D\x07").unwrap();
+    assert_eq!(terminal.last_command_output(), None);
+}

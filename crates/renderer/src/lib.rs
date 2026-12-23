@@ -172,9 +172,25 @@ pub struct Renderer {
     motion: motion::Motion,
     animate_cursor: bool,
     ligatures: bool,
+    custom_shader: Option<String>,
 }
 
 impl Renderer {
+    /// Install a trusted WGSL post-processing function. None disables the effect.
+    pub fn set_custom_shader(&mut self, source: Option<&str>) -> Result<(), String> {
+        if self.custom_shader.as_deref() == source {
+            return Ok(());
+        }
+        if let Some(config) = &self.configuration {
+            let resources = self
+                .draw_resources
+                .get_or_insert_with(|| DrawResources::new(&self.device, config.format));
+            resources.set_effect(&self.device, source)?;
+        }
+        self.custom_shader = source.map(str::to_owned);
+        Ok(())
+    }
+
     pub fn set_text_options(&mut self, animate_cursor: bool, ligatures: bool) {
         self.animate_cursor = animate_cursor;
         self.ligatures = ligatures;
@@ -326,6 +342,7 @@ impl Renderer {
             motion: motion::Motion::default(),
             animate_cursor: false,
             ligatures: true,
+            custom_shader: None,
         };
         renderer.reconfigure();
         emit_diagnostic(format_args!(
@@ -640,7 +657,8 @@ impl Renderer {
                 if let (Some(size), Some(configuration)) = (self.size, self.configuration.as_ref())
                 {
                     let data = data.unwrap_or(&[]);
-                    let transparent = self.effective_opacity() < 1.0;
+                    let opacity = self.effective_opacity();
+                    let compose = opacity < 1.0 || self.custom_shader.is_some();
                     let draw_resources_created = self.draw_resources.is_none();
                     let resources = self.draw_resources.get_or_insert_with(|| {
                         DrawResources::new(&self.device, configuration.format)
@@ -659,7 +677,7 @@ impl Renderer {
                         .texture
                         .create_view(&wgpu::TextureViewDescriptor::default());
                     drop(view_stage);
-                    let draw_view = if transparent {
+                    let draw_view = if compose {
                         resources.composition_target(&self.device, size)
                     } else {
                         view.clone()
@@ -839,9 +857,9 @@ impl Renderer {
                             );
                         }
                     }
-                    if clear_next && transparent {
+                    if clear_next && compose {
                         let mut color = self.theme.background.0;
-                        color[3] = self.background_opacity;
+                        color[3] = opacity;
                         clear_background(
                             &self.device,
                             &self.queue,
@@ -851,7 +869,7 @@ impl Renderer {
                             false,
                         );
                     }
-                    if transparent {
+                    if compose {
                         let composition_started = Instant::now();
                         resources.compose(&self.device, &self.queue, &view);
                         if let Some(stats) = &mut self.throughput {
@@ -1001,6 +1019,12 @@ impl Renderer {
             self.draw_resources = None;
         }
         self.configuration = Some(configuration);
+        if self.draw_resources.is_none()
+            && let Some(source) = self.custom_shader.take()
+            && let Err(error) = self.set_custom_shader(Some(&source))
+        {
+            eprintln!("Could not restore custom shader: {error}");
+        }
         emit_diagnostic(format_args!(
             "renderer event=reconfigure result=configured present_mode={present_mode:?} format={:?} draw_resources_reset={draw_resources_reset} configure_us={configure_us} state={:?}",
             self.configuration.as_ref().unwrap().format,

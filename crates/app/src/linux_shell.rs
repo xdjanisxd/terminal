@@ -264,7 +264,10 @@ pub(super) fn prepare(
         files.write(".zshenv", include_str!("linux_zshenv.zsh"))?;
         files.write("hook.zsh", include_str!("linux_zsh_hook.zsh"))?;
         for name in [".zprofile", ".zshrc", ".zlogin"] {
-            files.write(name, &format!("__terminal_source_user {name}\nprecmd_functions=(${{precmd_functions:#__terminal_report_prompt}} __terminal_report_prompt)\n"))?;
+            files.write(
+                name,
+                &format!("__terminal_source_user {name}\n__terminal_install_hooks\n"),
+            )?;
         }
         let args: Vec<OsString> = if login {
             vec!["-il".into()]

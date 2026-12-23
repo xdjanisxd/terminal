@@ -1150,6 +1150,14 @@ impl vte::Perform for SemanticPerformer<'_> {
             self.terminal.mark_shell_prompt();
             return;
         }
+        if params.len() >= 2 && params[0] == b"133" && params[1] == b"C" {
+            self.terminal.mark_command_output_start();
+            return;
+        }
+        if params.len() >= 2 && params[0] == b"133" && params[1] == b"D" {
+            self.terminal.finish_command_output();
+            return;
+        }
         if params.len() >= 3 && params[0] == b"8" {
             let mut uri = Vec::new();
             for (index, part) in params[2..].iter().enumerate() {

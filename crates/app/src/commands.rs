@@ -12,6 +12,7 @@ pub enum PaletteAction {
     SwitchTab(usize),
     SavedWorkspace(String),
     Theme(ThemePreset),
+    Shader(Option<&'static str>),
 }
 
 #[derive(Clone, Debug)]
@@ -51,6 +52,11 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         command: Command::Copy,
         name: "Copy",
+        in_palette: true,
+    },
+    CommandInfo {
+        command: Command::CopyLastOutput,
+        name: "Copy Last Output",
         in_palette: true,
     },
     CommandInfo {
@@ -301,6 +307,17 @@ impl Palette {
                 name: format!("Theme: {}", preset.name()),
             });
         }
+        for (name, shader) in [
+            ("Off", None),
+            ("CRT", Some("crt")),
+            ("Scanlines", Some("scanlines")),
+            ("Glow", Some("glow")),
+        ] {
+            entries.push(PaletteEntry {
+                action: PaletteAction::Shader(shader),
+                name: format!("Shader: {name}"),
+            });
+        }
         Self::from_entries(entries, 0)
     }
     pub fn query(&self) -> &str {
@@ -378,6 +395,20 @@ mod tests {
         assert_eq!(palette.selected(), 0);
         palette.push_text("zzzz");
         assert_eq!(palette.chosen(), None);
+    }
+
+    #[test]
+    fn shader_presets_and_off_are_searchable() {
+        for (label, shader) in [
+            ("crt", Some("crt")),
+            ("scanlines", Some("scanlines")),
+            ("glow", Some("glow")),
+            ("off", None),
+        ] {
+            let mut palette = Palette::default();
+            palette.push_text(&format!("shader: {label}"));
+            assert_eq!(palette.chosen(), Some(PaletteAction::Shader(shader)));
+        }
     }
 
     #[test]

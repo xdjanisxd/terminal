@@ -593,64 +593,91 @@ impl DrawResources {
     }
 
     /// Allocate only for translucent frames, retaining the opaque rendering path.
+    fn build_composition(&self, device: &wgpu::Device, effect: &str) -> CompositionPipeline {
+        let source = include_str!("composition.wgsl").replace("// EFFECT", effect);
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("terminal composition layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("terminal composition shader"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("terminal composition pipeline layout"),
+            bind_group_layouts: &[&layout],
+            push_constant_ranges: &[],
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("terminal stored premultiplication"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vertex"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some(if self.format.is_srgb() {
+                    "srgb_fragment"
+                } else {
+                    "linear_fragment"
+                }),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: self.format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        });
+        CompositionPipeline { layout, pipeline }
+    }
+
+    /// Validate the complete pipeline before replacing the last usable effect.
+    pub(super) fn set_effect(
+        &mut self,
+        device: &wgpu::Device,
+        effect: Option<&str>,
+    ) -> Result<(), String> {
+        let next = if let Some(source) = effect {
+            device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let pipeline = self.build_composition(device, source);
+            if let Some(error) = pollster::block_on(device.pop_error_scope()) {
+                return Err(error.to_string());
+            }
+            Some(pipeline)
+        } else {
+            None
+        };
+        self.composition_pipeline = next;
+        self.composition = None;
+        Ok(())
+    }
+
     pub(super) fn composition_target(
         &mut self,
         device: &wgpu::Device,
         size: crate::SurfaceSize,
     ) -> wgpu::TextureView {
         if self.composition_pipeline.is_none() {
-            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("terminal composition layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                }],
-            });
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("terminal composition shader"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("composition.wgsl").into()),
-            });
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("terminal composition pipeline layout"),
-                bind_group_layouts: &[&layout],
-                push_constant_ranges: &[],
-            });
-            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("terminal stored premultiplication"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vertex"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(if self.format.is_srgb() {
-                        "srgb_fragment"
-                    } else {
-                        "linear_fragment"
-                    }),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: self.format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: Default::default(),
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview: None,
-                cache: None,
-            });
-            self.composition_pipeline = Some(CompositionPipeline { layout, pipeline });
+            self.composition_pipeline = Some(self.build_composition(device,
+                "fn effect(rgb: vec3<f32>, pixel: vec2<f32>, size: vec2<f32>) -> vec3<f32> { return rgb; }"));
         }
         if self
             .composition
@@ -2265,6 +2292,69 @@ mod tests {
         let pixels = buffer.slice(..).get_mapped_range().to_vec();
         buffer.unmap();
         pixels
+    }
+
+    #[test]
+    #[ignore = "requires a native GPU adapter"]
+    fn native_gpu_effects_preserve_alpha_and_reject_invalid_reloads() {
+        #[cfg(target_os = "linux")]
+        let _guard = super::native_gpu_test_guard();
+        let instance = wgpu::Instance::new(&Default::default());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&crate::renderer_device_descriptor()))
+                .unwrap();
+        for format in [
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        ] {
+            let mut resources = DrawResources::new(&device, format);
+            let size = SurfaceSize::new(64, 8).unwrap();
+            let output = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("effect readback"),
+                size: wgpu::Extent3d {
+                    width: 64,
+                    height: 8,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = output.create_view(&Default::default());
+            let render = |resources: &mut DrawResources| {
+                let draw = resources.composition_target(&device, size);
+                crate::clear_background(
+                    &device,
+                    &queue,
+                    &draw,
+                    [0.75, 0.65, 0.55, 0.5],
+                    format,
+                    false,
+                );
+                resources.compose(&device, &queue, &view);
+                read_rgba(&device, &queue, &output)
+            };
+            let plain = render(&mut resources);
+            for source in [
+                include_str!("../../../shaders/scanlines.wgsl"),
+                include_str!("../../../shaders/crt.wgsl"),
+                include_str!("../../../shaders/glow.wgsl"),
+                "fn effect(rgb: vec3<f32>, pixel: vec2<f32>, size: vec2<f32>) -> vec3<f32> { return rgb.bgr; }",
+            ] {
+                resources.set_effect(&device, Some(source)).unwrap();
+                let filtered = render(&mut resources);
+                assert!(plain != filtered);
+                assert!(filtered.as_chunks::<4>().0.iter().all(|p| p[3] == plain[3]));
+                assert!(resources.set_effect(&device, Some("invalid WGSL")).is_err());
+                assert!(render(&mut resources) == filtered);
+            }
+            resources.set_effect(&device, None).unwrap();
+            assert!(render(&mut resources) == plain);
+        }
     }
 
     #[test]

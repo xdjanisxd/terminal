@@ -322,3 +322,52 @@ fn linux_panes_without_startup_commands_remain_idle_and_interactive() {
         app.pty.as_mut().unwrap().shutdown_and_join().unwrap();
     }
 }
+
+#[test]
+fn linux_copy_last_output_excludes_typed_command_and_prompt() {
+    for (program, args) in [("bash", vec!["--noprofile", "--norc"]), ("zsh", vec!["-f"])] {
+        if std::process::Command::new(program)
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            continue;
+        }
+        let shell = ShellConfig {
+            program: program.into(),
+            args: args.into_iter().map(String::from).collect(),
+            env: Default::default(),
+        };
+        let mut app = Application::default();
+        attach_workers(&mut app, &shell);
+        wait_for_prompts(&mut app, &shell, 1);
+        app.pty
+            .as_mut()
+            .unwrap()
+            .write(b"printf 'first\\nsecond\\n'\r".to_vec())
+            .unwrap();
+        wait_for_prompts(&mut app, &shell, 2);
+        let mut copied = String::new();
+        app.copy_last_output(|s, _| {
+            copied.push_str(s);
+            Ok(())
+        });
+        assert_eq!(copied, "first\nsecond", "{program}");
+        assert!(app.copy_confirmation_until.is_some());
+        app.pty.as_mut().unwrap().write(b"true\r".to_vec()).unwrap();
+        wait_for_prompts(&mut app, &shell, 3);
+        app.copy_last_output(|_, _| panic!("empty output must leave the clipboard alone"));
+        app.pty
+            .as_mut()
+            .unwrap()
+            .write(b"printf tail; false\r".to_vec())
+            .unwrap();
+        wait_for_prompts(&mut app, &shell, 4);
+        assert_eq!(
+            app.terminal.last_command_output(),
+            Some("tail"),
+            "{program}"
+        );
+        app.pty.as_mut().unwrap().shutdown_and_join().unwrap();
+    }
+}

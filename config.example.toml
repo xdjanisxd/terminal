@@ -8,6 +8,7 @@
 # opacity = 0.85 # Finite number in 0.0..=1.0; unsupported surfaces stay opaque.
 # transparent_background_colors = false # Keep explicit and inverse backgrounds opaque; default true.
 # blur = true # KDE Wayland compositor background blur; default false, live reload.
+# custom_shader = "crt" # Also "scanlines", "glow" or a WGSL file relative to this config.
 # smooth_scrolling = false # Animate local scrollback wheel movement.
 # confirm_close = true # Ask before closing a window with multiple tabs or panes.
 
@@ -89,7 +90,7 @@ ansi = [
 # ArrowDown. Plain letters and digits require a modifier.
 # "action" is accepted as an alias for "command".
 # All commands (including those without a default binding):
-# copy, paste, page_up, page_down, previous_prompt, next_prompt, increase_font_size, decrease_font_size,
+# copy, copy_last_output, paste, page_up, page_down, previous_prompt, next_prompt, increase_font_size, decrease_font_size,
 # reset_font_size, open_palette, open_tab_picker, save_current_workspace,
 # set_pane_startup_command, clear_pane_startup_command, open_workspace_picker,
 # delete_workspace, open_target, new_tab, split_horizontal, split_vertical,
@@ -103,6 +104,10 @@ ansi = [
 [[bindings]]
 key = "Ctrl+Shift+C"
 command = "copy"
+
+[[bindings]]
+key = "Ctrl+Shift+Y"
+command = "copy_last_output"
 
 # Navigate and copy terminal output with the keyboard.
 [[bindings]]

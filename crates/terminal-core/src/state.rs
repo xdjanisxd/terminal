@@ -191,6 +191,8 @@ pub struct TerminalState {
     shell_prompt_version: u64,
     // Absolute primary rows, in the same coordinate space as selections.
     prompt_rows: std::collections::VecDeque<usize>,
+    command_output_start: Option<(usize, usize)>,
+    last_command_output: Option<String>,
     targets: std::collections::HashMap<u64, String>,
     current_target: Option<u64>,
     next_target_id: u64,
@@ -224,6 +226,12 @@ impl TerminalState {
             self.clear_selection();
         }
         self.prompt_rows.retain(|&row| row >= live_origin);
+        if self
+            .command_output_start
+            .is_some_and(|(row, _)| row < live_origin)
+        {
+            self.command_output_start = None;
+        }
         self.erase_scrollback_graphics();
         self.screen.erase_scrollback();
         self.reconcile_copy_mode();
@@ -302,6 +310,7 @@ impl TerminalState {
     }
 
     pub(crate) fn mark_shell_prompt(&mut self) {
+        self.command_output_start = None;
         self.shell_prompt_version = self.shell_prompt_version.wrapping_add(1);
         if self.active_screen() == ScreenKind::Primary {
             let row = self.selection_history_origin() + self.scrollback_len() + self.cursor().row();
@@ -349,6 +358,89 @@ impl TerminalState {
             .unwrap_or(live)
             .min(live);
         self.scroll_viewport_rows(-((row - top) as i32))
+    }
+
+    /// Begins capturing the output area for an OSC 133 command.
+    pub(crate) fn mark_command_output_start(&mut self) {
+        self.last_command_output = None;
+        if self.active_screen() != ScreenKind::Primary {
+            self.command_output_start = None;
+            return;
+        }
+        self.command_output_start = Some((
+            self.selection_history_origin() + self.scrollback_len() + self.cursor().row(),
+            self.cursor().column(),
+        ));
+    }
+
+    /// Ends command capture and stores a bounded copy of the visible terminal cells.
+    pub(crate) fn finish_command_output(&mut self) {
+        let Some((start_row, start_column)) = self.command_output_start.take() else {
+            return;
+        };
+        if self.active_screen() != ScreenKind::Primary {
+            return;
+        }
+        let end_row = self.selection_history_origin() + self.scrollback_len() + self.cursor().row();
+        let end_column = self.cursor().column() + usize::from(self.selection_cursor_at_wrap());
+        if start_row < self.selection_history_origin()
+            || end_row < start_row
+            || (end_row == start_row && end_column < start_column)
+        {
+            return;
+        }
+        const MAX_OUTPUT_BYTES: usize = 256 * 1024;
+        let mut output = String::new();
+        for row in start_row..=end_row {
+            let column_start = if row == start_row { start_column } else { 0 };
+            let wrapped_columns = self.screen.selection_row_wrap_columns(row);
+            let row_end = if row == end_row {
+                end_column
+            } else if wrapped_columns > 0 {
+                wrapped_columns
+            } else {
+                self.dimensions().columns()
+            };
+            // Ignore erased padding, while retaining spaces printed by the command.
+            let right = if wrapped_columns == 0 {
+                (column_start..row_end)
+                    .rfind(|&col| {
+                        self.selection_cell(row, col)
+                            .is_some_and(Cell::has_printable_base)
+                    })
+                    .map_or(column_start, |col| col + 1)
+            } else {
+                row_end
+            };
+            for column in column_start..right {
+                let Some(cell) = self.selection_cell(row, column) else {
+                    continue;
+                };
+                if cell.occupancy() == crate::CellOccupancy::WideContinuation {
+                    continue;
+                }
+                output.push(cell.character());
+                output.extend(cell.grapheme_tail().iter().copied());
+                if output.len() > MAX_OUTPUT_BYTES {
+                    return;
+                }
+            }
+            if row < end_row && wrapped_columns == 0 {
+                output.push('\n');
+                if output.len() > MAX_OUTPUT_BYTES && row + 1 < end_row {
+                    return;
+                }
+            }
+        }
+        if output.ends_with('\n') {
+            output.pop();
+        }
+        self.last_command_output = Some(output);
+    }
+
+    /// Text emitted by the most recently completed command, when OSC 133 markers exist.
+    pub fn last_command_output(&self) -> Option<&str> {
+        self.last_command_output.as_deref()
     }
 
     /// Starts or ends an OSC 8 span. The URI is untrusted terminal data.
@@ -421,6 +513,8 @@ impl TerminalState {
             working_directory_uri: None,
             shell_prompt_version: 0,
             prompt_rows: Default::default(),
+            command_output_start: None,
+            last_command_output: None,
             targets: std::collections::HashMap::new(),
             current_target: None,
             next_target_id: 0,
@@ -1561,6 +1655,7 @@ impl TerminalState {
         // A width change reflows logical lines and invalidates physical row marks.
         if dimensions.columns() != self.dimensions().columns() {
             self.prompt_rows.clear();
+            self.command_output_start = None;
         }
         self.screen.resize_all(
             dimensions,

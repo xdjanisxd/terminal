@@ -894,6 +894,40 @@ fn populate_visual_smoke_state(terminal: &mut TerminalState) {
     print_smoke_text(terminal, "wide: 界   combining: e\u{301}");
 }
 
+fn apply_shader(renderer: &mut Renderer, path: Option<&std::path::Path>) {
+    let result = match path.and_then(std::path::Path::to_str) {
+        None => renderer.set_custom_shader(None),
+        Some("crt") => renderer.set_custom_shader(Some(include_str!("../../../shaders/crt.wgsl"))),
+        Some("scanlines") => {
+            renderer.set_custom_shader(Some(include_str!("../../../shaders/scanlines.wgsl")))
+        }
+        Some("glow") => {
+            renderer.set_custom_shader(Some(include_str!("../../../shaders/glow.wgsl")))
+        }
+        Some(file) => read_shader(std::path::Path::new(file))
+            .and_then(|source| renderer.set_custom_shader(Some(&source))),
+    };
+    if let Err(error) = result {
+        eprintln!("Could not load custom shader {path:?}: {error}");
+    }
+}
+
+fn read_shader(path: &std::path::Path) -> Result<String, String> {
+    use std::io::Read;
+    const LIMIT: u64 = 256 * 1024;
+    if !path.is_file() {
+        return Err("expected a regular WGSL file".into());
+    }
+    let mut source = String::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(LIMIT + 1).read_to_string(&mut source))
+        .map_err(|e| e.to_string())?;
+    if source.len() as u64 > LIMIT {
+        return Err("shader exceeds 256 KiB".into());
+    }
+    Ok(source)
+}
+
 fn configured_cursor_style(config: &Config) -> terminal_core::CursorStyle {
     terminal_core::CursorStyle {
         shape: match config.cursor.shape {
@@ -1167,6 +1201,13 @@ impl Application {
                     for runtime in self.inactive_panes.values_mut() {
                         runtime.inherited_cwd = None;
                     }
+                }
+                if let Some(renderer) = &mut self.renderer
+                    && (config.window.custom_shader.is_some()
+                        || self.config.window.custom_shader.is_some())
+                {
+                    apply_shader(renderer, config.window.custom_shader.as_deref());
+                    self.invalidate_frame();
                 }
                 if config.font.ligatures != self.config.font.ligatures {
                     self.invalidate_frame();
@@ -1618,6 +1659,7 @@ impl Application {
                 }
             }
             Command::Copy => self.copy_selection(terminal_platform::write_clipboard),
+            Command::CopyLastOutput => self.copy_last_output(terminal_platform::write_clipboard),
             Command::Paste => match terminal_platform::read_clipboard(2 * 1024 * 1024) {
                 Ok(text) => {
                     self.paste_text(&text);
@@ -1828,6 +1870,13 @@ impl Application {
         match action {
             PaletteAction::Command(command) => self.dispatch_command(command),
             PaletteAction::SavedWorkspace(name) => self.open_saved_workspace(&name),
+            PaletteAction::Shader(preset) => {
+                self.config.window.custom_shader = preset.map(PathBuf::from);
+                if let Some(renderer) = &mut self.renderer {
+                    apply_shader(renderer, self.config.window.custom_shader.as_deref());
+                }
+                self.invalidate_frame();
+            }
             PaletteAction::Theme(preset) => {
                 let theme = Theme::from_preset(preset);
                 self.apply_terminal_theme(&theme);
@@ -2223,7 +2272,8 @@ impl Application {
                 Command::OpenUrlHints | Command::OpenFileHints => {
                     url_hints::enabled(&self.terminal)
                 }
-                Command::PageUp
+                Command::CopyLastOutput
+                | Command::PageUp
                 | Command::PageDown
                 | Command::PreviousPrompt
                 | Command::NextPrompt
@@ -2240,6 +2290,29 @@ impl Application {
             self.invalidate_frame();
         }
         changed
+    }
+
+    fn copy_last_output(
+        &mut self,
+        write: impl FnOnce(&str, Option<&Window>) -> std::io::Result<()>,
+    ) {
+        match self
+            .terminal
+            .last_command_output()
+            .filter(|s| !s.is_empty())
+        {
+            Some(text) => match write(text, self.window.as_deref()) {
+                Ok(()) => {
+                    self.copy_confirmation_until =
+                        Some(Instant::now() + Duration::from_millis(1200))
+                }
+                Err(error) => {
+                    self.workspace_notice = Some(format!("Could not copy output: {error}"))
+                }
+            },
+            None => self.workspace_notice = Some("No completed shell output available".into()),
+        }
+        self.invalidate_frame();
     }
 
     fn copy_selection(&mut self, write: impl FnOnce(&str, Option<&Window>) -> std::io::Result<()>) {
@@ -2263,7 +2336,7 @@ impl Application {
 
     fn tick_copy_confirmation(&mut self, now: Instant) -> Option<Instant> {
         let deadline = self.copy_confirmation_until?;
-        if self.terminal.copy_mode_active() && now < deadline {
+        if now < deadline {
             return Some(deadline);
         }
         self.copy_confirmation_until = None;
@@ -2679,6 +2752,7 @@ impl Application {
                 renderer.set_transparent_background_colors(
                     self.config.window.transparent_background_colors,
                 );
+                apply_shader(&mut renderer, self.config.window.custom_shader.as_deref());
                 self.renderer = Some(renderer);
                 startup_milestone("renderer-ready");
                 self.fullscreen.observe(window.fullscreen().is_some());
@@ -2762,10 +2836,9 @@ impl Application {
         };
 
         let scrollback_input_enabled = self.scrollbar_input_enabled();
-        let show_copy_confirmation = self.terminal.copy_mode_active()
-            && self
-                .copy_confirmation_until
-                .is_some_and(|deadline| Instant::now() < deadline);
+        let show_copy_confirmation = self
+            .copy_confirmation_until
+            .is_some_and(|deadline| Instant::now() < deadline);
 
         let title_bar = self.custom_title_bar();
         let size = self
@@ -4199,7 +4272,12 @@ impl ApplicationHandler<PtyWake> for Application {
                     self.handle_tab_picker_key(&event.logical_key, event.text.as_deref());
                 } else if let Some(command) = self.terminal_command(event.physical_key) {
                     if !event.repeat
-                        || !matches!(command, Command::ToggleCopyMode | Command::OpenFileHints)
+                        || !matches!(
+                            command,
+                            Command::ToggleCopyMode
+                                | Command::OpenFileHints
+                                | Command::CopyLastOutput
+                        )
                     {
                         self.dispatch_command(command);
                         if self.terminal.copy_mode_active() {

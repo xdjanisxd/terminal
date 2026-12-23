@@ -468,6 +468,7 @@ fn semantic_colors(preset: ThemePreset) -> Option<(Rgb, Rgb, Rgb, Rgb, Rgb, Rgb)
 #[serde(rename_all = "snake_case")]
 pub enum Command {
     Copy,
+    CopyLastOutput,
     ToggleCopyMode,
     SelectLeft,
     SelectRight,
@@ -587,6 +588,7 @@ pub struct WindowConfig {
     pub blur: bool,
     pub confirm_close: bool,
     pub smooth_scrolling: bool,
+    pub custom_shader: Option<std::path::PathBuf>,
 }
 
 impl Default for WindowConfig {
@@ -597,6 +599,7 @@ impl Default for WindowConfig {
             blur: false,
             confirm_close: true,
             smooth_scrolling: false,
+            custom_shader: None,
         }
     }
 }
@@ -653,6 +656,7 @@ impl Default for Config {
             projects: Vec::new(),
             bindings: [
                 ("Ctrl+Shift+C", Command::Copy),
+                ("Ctrl+Shift+Y", Command::CopyLastOutput),
                 ("Ctrl+Shift+X", Command::ToggleCopyMode),
                 ("Ctrl+Shift+V", Command::Paste),
                 #[cfg(target_os = "linux")]
@@ -728,6 +732,7 @@ impl Config {
             config.terminal.inherit_cwd = terminal.inherit_cwd.unwrap_or(true);
         }
         if let Some(window) = raw.window {
+            config.window.custom_shader = window.custom_shader;
             config.window.blur = window.blur.unwrap_or(false);
             config.window.confirm_close = window.confirm_close.unwrap_or(true);
             config.window.smooth_scrolling = window.smooth_scrolling.unwrap_or(false);
@@ -967,6 +972,11 @@ impl Config {
                 *root = base.join(&*root);
             }
         };
+        if let Some(path) = &mut self.window.custom_shader
+            && !matches!(path.to_str(), Some("crt" | "scanlines" | "glow"))
+        {
+            resolve(path);
+        }
         if let Some(root) = &mut self.workspace.project_root {
             resolve(root);
         }
@@ -1042,6 +1052,7 @@ struct RawWindow {
     blur: Option<bool>,
     confirm_close: Option<bool>,
     smooth_scrolling: Option<bool>,
+    custom_shader: Option<std::path::PathBuf>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1529,6 +1540,25 @@ args = ["-NoLogo", "two words", "", "'literal'"]
         });
         assert_eq!(config, defaults);
     }
+    #[test]
+    fn shader_paths_resolve_relative_to_configuration_but_presets_stay_named() {
+        assert_eq!(Config::default().window.custom_shader, None);
+        for (value, expected) in [
+            ("crt", "crt"),
+            ("scanlines", "scanlines"),
+            ("glow", "glow"),
+            ("test.wgsl", "settings/test.wgsl"),
+        ] {
+            let mut config =
+                Config::parse(&format!("[window]\ncustom_shader = '{value}'")).unwrap();
+            config.resolve_paths(Path::new("settings/config.toml"));
+            assert_eq!(
+                config.window.custom_shader.as_deref(),
+                Some(Path::new(expected))
+            );
+        }
+    }
+
     #[test]
     fn motion_and_ligature_settings() {
         let defaults = Config::parse("").unwrap();
