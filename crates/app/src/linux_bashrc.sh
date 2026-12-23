@@ -45,7 +45,8 @@ __terminal_open_file_hint() {
 }
 
 __terminal_report_prompt() {
-    local __terminal_status=$?
+    local __terminal_status=${__TERMINAL_COMMAND_STATUS-$?}
+    __TERMINAL_PROMPT_READY=1
     # Apply a restored root once, after all user initialization/prompt hooks.
     if [[ -n ${__TERMINAL_ROOT+x} ]]; then
         builtin cd -- "$__TERMINAL_ROOT" || :
@@ -63,13 +64,24 @@ __terminal_report_prompt() {
     builtin printf '\033]7;file://%s\007\033]133;A\007' "$__terminal_path"
     return "$__terminal_status"
 }
-# Append to scalar or array PROMPT_COMMAND, retaining existing hooks.
+# PS0 runs immediately before each interactive command, after Bash reads it.
+# Preserve a user's PS0, including prompt escapes it expands when displayed.
+PS0="${PS0-}"$'\033]133;C\007'
+
+__terminal_command_finished() {
+    __TERMINAL_COMMAND_STATUS=$?
+    if [[ ${__TERMINAL_PROMPT_READY-} == 1 ]]; then
+        builtin printf '\033]133;D;%s\007' "$__TERMINAL_COMMAND_STATUS"
+    fi
+    return "$__TERMINAL_COMMAND_STATUS"
+}
+
+# Capture command status before any existing PROMPT_COMMAND hook can change it.
 if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a '* ]]; then
-    PROMPT_COMMAND+=(__terminal_report_prompt)
+    PROMPT_COMMAND=(__terminal_command_finished "${PROMPT_COMMAND[@]}" __terminal_report_prompt)
 else
-    # A previous scalar hook may already end in `;`. Separate commands with
-    # a newline so Bash never sees the invalid `; ;` sequence.
-    PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}__terminal_report_prompt"
+    # Newlines safely separate a previous scalar command ending in `;`.
+    PROMPT_COMMAND=$'__terminal_command_finished\n'"${PROMPT_COMMAND}"$'\n__terminal_report_prompt'
 fi
 
 # --norc keeps both system and user rc disabled; its bootstrap runs as the

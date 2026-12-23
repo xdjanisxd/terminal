@@ -272,6 +272,8 @@ pub(crate) fn drawing(
             cells,
             cursor: None,
             cursor_color: theme.cursor,
+            cursor_shift: [0.; 2],
+            scroll_shift: 0.,
             copy_mode_border: false,
             surface_background: background,
             scrollbar: None,

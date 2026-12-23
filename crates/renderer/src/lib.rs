@@ -17,6 +17,8 @@ pub use startup::{
 mod throughput;
 pub use throughput::ThroughputRenderStats;
 mod gpu;
+mod ligatures;
+mod motion;
 mod scrollbar;
 mod snapshot;
 
@@ -167,9 +169,45 @@ pub struct Renderer {
     transparent_background_colors: bool,
     transparency_supported: bool,
     cursor_blink_visible: bool,
+    motion: motion::Motion,
+    animate_cursor: bool,
+    ligatures: bool,
+    custom_shader: Option<String>,
 }
 
 impl Renderer {
+    /// Install a trusted WGSL post-processing function. None disables the effect.
+    pub fn set_custom_shader(&mut self, source: Option<&str>) -> Result<(), String> {
+        if self.custom_shader.as_deref() == source {
+            return Ok(());
+        }
+        if let Some(config) = &self.configuration {
+            let resources = self
+                .draw_resources
+                .get_or_insert_with(|| DrawResources::new(&self.device, config.format));
+            resources.set_effect(&self.device, source)?;
+        }
+        self.custom_shader = source.map(str::to_owned);
+        Ok(())
+    }
+
+    pub fn set_text_options(&mut self, animate_cursor: bool, ligatures: bool) {
+        self.animate_cursor = animate_cursor;
+        self.ligatures = ligatures;
+    }
+
+    pub fn reset_motion(&mut self) {
+        self.motion = motion::Motion::default();
+    }
+
+    pub fn animate_wheel(&mut self, old: usize, new: usize) {
+        self.motion.wheel(old, new, Instant::now());
+    }
+
+    pub fn animation_active(&self) -> bool {
+        self.motion.active
+    }
+
     /// Sets the phase used for blinking terminal cursors. Does not schedule redraws.
     pub fn set_cursor_blink_visible(&mut self, visible: bool) {
         self.cursor_blink_visible = visible;
@@ -301,6 +339,10 @@ impl Renderer {
             transparent_background_colors: true,
             transparency_supported: false,
             cursor_blink_visible: true,
+            motion: motion::Motion::default(),
+            animate_cursor: false,
+            ligatures: true,
+            custom_shader: None,
         };
         renderer.reconfigure();
         emit_diagnostic(format_args!(
@@ -327,6 +369,7 @@ impl Renderer {
             "renderer event=resize requested={width}x{height} previous={:?}",
             self.diagnostic_state()
         ));
+        self.reset_motion();
         self.size = size;
         let reconfigured = self.reconfigure();
         emit_diagnostic(format_args!(
@@ -411,28 +454,15 @@ impl Renderer {
         state: &terminal_core::TerminalState,
         overlay: Option<&TextOverlay>,
     ) -> RedrawOutcome {
-        let projection_start = Instant::now();
-        let mut data = TerminalRenderData::from_terminal_with_opacity(
-            state,
-            &self.theme,
-            self.effective_opacity(),
-            self.transparent_background_colors,
-        );
-        if let Some(overlay) = overlay {
-            data.apply_text_overlay(overlay, &self.theme);
-        }
-        if self.palette.is_some() {
-            palette::dim(&mut data, &self.theme);
-        }
-        emit_diagnostic(format_args!(
-            "renderer event=projection cells={} elapsed_us={}",
-            data.cells.len(),
-            projection_start.elapsed().as_micros()
-        ));
         let size = self.window.inner_size();
-        self.hint_pane = Some([0, 0, size.width, size.height]);
-        self.redraw_data(
-            Some(&[(data, [0, 0, size.width, size.height], false)]),
+        self.redraw_panes(
+            &[PaneRenderInput {
+                terminal: state,
+                rect: [0, 0, size.width, size.height],
+                focused: true,
+                scrollbar_hover: None,
+            }],
+            overlay,
             false,
         )
     }
@@ -446,13 +476,47 @@ impl Renderer {
         let projection_start = Instant::now();
         let projection_stage = startup_stage("initial-projection");
         self.hint_pane = panes.iter().find(|pane| pane.focused).map(|pane| pane.rect);
+        let now = Instant::now();
+        self.motion.active = false;
+        let scroll = panes.iter().find(|p| p.focused).and_then(|p| {
+            let state = p.terminal;
+            if overlay.is_some()
+                || self.palette.is_some()
+                || !self.url_hints.is_empty()
+                || state.has_selection()
+                || state.copy_mode_active()
+                || state.active_screen() != terminal_core::ScreenKind::Primary
+            {
+                self.motion.cancel_scroll();
+                return None;
+            }
+            let offset = state.viewport_offset();
+            let pos = self
+                .motion
+                .scroll_position(offset, now)
+                .min(state.scrollback_len() as f32);
+            (pos != offset as f32).then_some(pos)
+        });
         let mut data = project_panes_with_opacity(
             panes,
             overlay,
             &self.theme,
             self.effective_opacity(),
             self.transparent_background_colors,
+            scroll,
         );
+        for (input, (pane, _, _)) in panes.iter().zip(&mut data) {
+            if input.focused {
+                let target = pane
+                    .cursor
+                    .filter(|_| self.animate_cursor && !pane.copy_mode_border)
+                    .map(|c| [c.column as f32, c.row as f32]);
+                pane.cursor_shift = self.motion.cursor(target, now);
+            }
+            if self.ligatures {
+                ligatures::group(&mut pane.cells);
+            }
+        }
         if !self.cursor_blink_visible {
             for (pane, _, _) in &mut data {
                 if pane.cursor.is_some_and(|cursor| cursor.blinking) {
@@ -593,7 +657,8 @@ impl Renderer {
                 if let (Some(size), Some(configuration)) = (self.size, self.configuration.as_ref())
                 {
                     let data = data.unwrap_or(&[]);
-                    let transparent = self.effective_opacity() < 1.0;
+                    let opacity = self.effective_opacity();
+                    let compose = opacity < 1.0 || self.custom_shader.is_some();
                     let draw_resources_created = self.draw_resources.is_none();
                     let resources = self.draw_resources.get_or_insert_with(|| {
                         DrawResources::new(&self.device, configuration.format)
@@ -612,7 +677,7 @@ impl Renderer {
                         .texture
                         .create_view(&wgpu::TextureViewDescriptor::default());
                     drop(view_stage);
-                    let draw_view = if transparent {
+                    let draw_view = if compose {
                         resources.composition_target(&self.device, size)
                     } else {
                         view.clone()
@@ -792,9 +857,9 @@ impl Renderer {
                             );
                         }
                     }
-                    if clear_next && transparent {
+                    if clear_next && compose {
                         let mut color = self.theme.background.0;
-                        color[3] = self.background_opacity;
+                        color[3] = opacity;
                         clear_background(
                             &self.device,
                             &self.queue,
@@ -804,7 +869,7 @@ impl Renderer {
                             false,
                         );
                     }
-                    if transparent {
+                    if compose {
                         let composition_started = Instant::now();
                         resources.compose(&self.device, &self.queue, &view);
                         if let Some(stats) = &mut self.throughput {
@@ -954,6 +1019,12 @@ impl Renderer {
             self.draw_resources = None;
         }
         self.configuration = Some(configuration);
+        if self.draw_resources.is_none()
+            && let Some(source) = self.custom_shader.take()
+            && let Err(error) = self.set_custom_shader(Some(&source))
+        {
+            eprintln!("Could not restore custom shader: {error}");
+        }
         emit_diagnostic(format_args!(
             "renderer event=reconfigure result=configured present_mode={present_mode:?} format={:?} draw_resources_reset={draw_resources_reset} configure_us={configure_us} state={:?}",
             self.configuration.as_ref().unwrap().format,
@@ -1086,7 +1157,7 @@ fn project_panes(
     overlay: Option<&TextOverlay>,
     theme: &RenderTheme,
 ) -> Vec<(TerminalRenderData, [u32; 4], bool)> {
-    project_panes_with_opacity(panes, overlay, theme, 1.0, true)
+    project_panes_with_opacity(panes, overlay, theme, 1.0, true, None)
 }
 
 fn project_panes_with_opacity(
@@ -1095,16 +1166,18 @@ fn project_panes_with_opacity(
     theme: &RenderTheme,
     opacity: f32,
     transparent_background_colors: bool,
+    scroll: Option<f32>,
 ) -> Vec<(TerminalRenderData, [u32; 4], bool)> {
     let multiple = panes.len() > 1;
     panes
         .iter()
         .map(|pane| {
-            let mut data = TerminalRenderData::from_terminal_with_opacity(
+            let mut data = TerminalRenderData::project(
                 pane.terminal,
                 theme,
                 opacity,
                 transparent_background_colors,
+                scroll.filter(|_| pane.focused),
             );
             data.scrollbar_hover = pane.scrollbar_hover;
             if !pane.focused {

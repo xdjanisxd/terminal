@@ -8,6 +8,8 @@
 # opacity = 0.85 # Finite number in 0.0..=1.0; unsupported surfaces stay opaque.
 # transparent_background_colors = false # Keep explicit and inverse backgrounds opaque; default true.
 # blur = true # KDE Wayland compositor background blur; default false, live reload.
+# custom_shader = "crt" # Also "scanlines", "glow" or a WGSL file relative to this config.
+# smooth_scrolling = false # Animate local scrollback wheel movement.
 # confirm_close = true # Ask before closing a window with multiple tabs or panes.
 
 # Optional shell override. Leave the entire section absent for platform defaults.
@@ -31,6 +33,7 @@
 # inherit_cwd = false
 
 [font]
+ligatures = true # Programming operators in compatible fonts.
 # family = "Cascadia Mono" # Installed monospace family; default: platform choice.
 size = 16 # Logical pixels, 1..=256. Restart after editing [font].
 # bold_intensity = 1.0 # Finite 0.75..=1.25; native weight ratio, not stroke thickening.
@@ -38,6 +41,7 @@ size = 16 # Logical pixels, 1..=256. Restart after editing [font].
 # Fonts without adjustable weight keep existing Bold. See docs/CONFIG.md.
 
 [cursor]
+animation = false # Animate movement independently of blinking.
 # Shape: block (default), beam, or underline. Applications may override this
 # with DECSCUSR; DECSTR (CSI ! p) and RIS (ESC c) restore these defaults.
 shape = "block"
@@ -86,7 +90,7 @@ ansi = [
 # ArrowDown. Plain letters and digits require a modifier.
 # "action" is accepted as an alias for "command".
 # All commands (including those without a default binding):
-# copy, paste, page_up, page_down, increase_font_size, decrease_font_size,
+# copy, copy_last_output, paste, page_up, page_down, previous_prompt, next_prompt, increase_font_size, decrease_font_size,
 # reset_font_size, open_palette, open_tab_picker, save_current_workspace,
 # set_pane_startup_command, clear_pane_startup_command, open_workspace_picker,
 # delete_workspace, open_target, new_tab, split_horizontal, split_vertical,
@@ -100,6 +104,10 @@ ansi = [
 [[bindings]]
 key = "Ctrl+Shift+C"
 command = "copy"
+
+[[bindings]]
+key = "Ctrl+Shift+Y"
+command = "copy_last_output"
 
 # Navigate and copy terminal output with the keyboard.
 [[bindings]]
@@ -126,6 +134,14 @@ command = "page_up"
 [[bindings]]
 key = "PageDown"
 command = "page_down"
+
+[[bindings]]
+key = "Ctrl+Shift+PageUp"
+command = "previous_prompt"
+
+[[bindings]]
+key = "Ctrl+Shift+PageDown"
+command = "next_prompt"
 
 # Increase the current font size.
 [[bindings]]

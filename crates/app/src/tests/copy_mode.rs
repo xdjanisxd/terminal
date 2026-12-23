@@ -163,3 +163,23 @@ fn copy_mode_consumes_kitty_keys_and_their_repeats_until_release() {
     assert_eq!(transport.lock().unwrap().writes_started, [b"l".to_vec()]);
     app.pty.as_mut().unwrap().shutdown_and_join().unwrap();
 }
+
+#[test]
+fn last_output_shortcut_and_palette_are_available_without_a_selection() {
+    let mut app = Application {
+        modifiers: ModifiersState::CONTROL | ModifiersState::SHIFT,
+        ..Default::default()
+    };
+    let y = PhysicalKey::Code(KeyCode::KeyY);
+    assert_eq!(app.terminal_command(y), Some(Command::CopyLastOutput));
+    let mut palette = Palette::default();
+    palette.push_text("copy last output");
+    assert_eq!(
+        palette.chosen(),
+        Some(PaletteAction::Command(Command::CopyLastOutput))
+    );
+    app.copy_last_output(|_, _| panic!("no output must leave clipboard alone"));
+    assert!(app.workspace_notice.is_some());
+    app.terminal.switch_to_alternate_screen();
+    assert_eq!(app.terminal_command(y), None);
+}

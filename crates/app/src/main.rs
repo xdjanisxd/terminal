@@ -894,6 +894,40 @@ fn populate_visual_smoke_state(terminal: &mut TerminalState) {
     print_smoke_text(terminal, "wide: 界   combining: e\u{301}");
 }
 
+fn apply_shader(renderer: &mut Renderer, path: Option<&std::path::Path>) {
+    let result = match path.and_then(std::path::Path::to_str) {
+        None => renderer.set_custom_shader(None),
+        Some("crt") => renderer.set_custom_shader(Some(include_str!("../../../shaders/crt.wgsl"))),
+        Some("scanlines") => {
+            renderer.set_custom_shader(Some(include_str!("../../../shaders/scanlines.wgsl")))
+        }
+        Some("glow") => {
+            renderer.set_custom_shader(Some(include_str!("../../../shaders/glow.wgsl")))
+        }
+        Some(file) => read_shader(std::path::Path::new(file))
+            .and_then(|source| renderer.set_custom_shader(Some(&source))),
+    };
+    if let Err(error) = result {
+        eprintln!("Could not load custom shader {path:?}: {error}");
+    }
+}
+
+fn read_shader(path: &std::path::Path) -> Result<String, String> {
+    use std::io::Read;
+    const LIMIT: u64 = 256 * 1024;
+    if !path.is_file() {
+        return Err("expected a regular WGSL file".into());
+    }
+    let mut source = String::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(LIMIT + 1).read_to_string(&mut source))
+        .map_err(|e| e.to_string())?;
+    if source.len() as u64 > LIMIT {
+        return Err("shader exceeds 256 KiB".into());
+    }
+    Ok(source)
+}
+
 fn configured_cursor_style(config: &Config) -> terminal_core::CursorStyle {
     terminal_core::CursorStyle {
         shape: match config.cursor.shape {
@@ -1168,6 +1202,16 @@ impl Application {
                         runtime.inherited_cwd = None;
                     }
                 }
+                if let Some(renderer) = &mut self.renderer
+                    && (config.window.custom_shader.is_some()
+                        || self.config.window.custom_shader.is_some())
+                {
+                    apply_shader(renderer, config.window.custom_shader.as_deref());
+                    self.invalidate_frame();
+                }
+                if config.font.ligatures != self.config.font.ligatures {
+                    self.invalidate_frame();
+                }
                 if config.window != self.config.window {
                     if config.window.blur != self.config.window.blur
                         && let Some(effects) = self.window_effects.as_mut()
@@ -1431,6 +1475,9 @@ impl Application {
         self.inactive_panes.insert(current, old);
         self.keyboard.clear();
         self.active_runtime_pane = next;
+        if let Some(renderer) = &mut self.renderer {
+            renderer.reset_motion();
+        }
         self.selection_dragging = false;
         self.scrollbar_drag = None;
         self.scrollbar_click_held = false;
@@ -1612,17 +1659,19 @@ impl Application {
                 }
             }
             Command::Copy => self.copy_selection(terminal_platform::write_clipboard),
+            Command::CopyLastOutput => self.copy_last_output(terminal_platform::write_clipboard),
             Command::Paste => match terminal_platform::read_clipboard(2 * 1024 * 1024) {
                 Ok(text) => {
                     self.paste_text(&text);
                 }
                 Err(error) => eprintln!("could not paste clipboard text: {error}"),
             },
-            Command::PageUp | Command::PageDown => {
-                let changed = if command == Command::PageUp {
-                    self.terminal.page_up()
-                } else {
-                    self.terminal.page_down()
+            Command::PageUp | Command::PageDown | Command::PreviousPrompt | Command::NextPrompt => {
+                let changed = match command {
+                    Command::PageUp => self.terminal.page_up(),
+                    Command::PageDown => self.terminal.page_down(),
+                    Command::PreviousPrompt => self.terminal.previous_prompt(),
+                    _ => self.terminal.next_prompt(),
                 };
                 if changed {
                     self.invalidate_frame();
@@ -1821,6 +1870,13 @@ impl Application {
         match action {
             PaletteAction::Command(command) => self.dispatch_command(command),
             PaletteAction::SavedWorkspace(name) => self.open_saved_workspace(&name),
+            PaletteAction::Shader(preset) => {
+                self.config.window.custom_shader = preset.map(PathBuf::from);
+                if let Some(renderer) = &mut self.renderer {
+                    apply_shader(renderer, self.config.window.custom_shader.as_deref());
+                }
+                self.invalidate_frame();
+            }
             PaletteAction::Theme(preset) => {
                 let theme = Theme::from_preset(preset);
                 self.apply_terminal_theme(&theme);
@@ -2216,9 +2272,12 @@ impl Application {
                 Command::OpenUrlHints | Command::OpenFileHints => {
                     url_hints::enabled(&self.terminal)
                 }
-                Command::PageUp | Command::PageDown | Command::ToggleCopyMode => {
-                    self.terminal.active_screen() == ScreenKind::Primary
-                }
+                Command::CopyLastOutput
+                | Command::PageUp
+                | Command::PageDown
+                | Command::PreviousPrompt
+                | Command::NextPrompt
+                | Command::ToggleCopyMode => self.terminal.active_screen() == ScreenKind::Primary,
                 _ => true,
             }
         })
@@ -2231,6 +2290,29 @@ impl Application {
             self.invalidate_frame();
         }
         changed
+    }
+
+    fn copy_last_output(
+        &mut self,
+        write: impl FnOnce(&str, Option<&Window>) -> std::io::Result<()>,
+    ) {
+        match self
+            .terminal
+            .last_command_output()
+            .filter(|s| !s.is_empty())
+        {
+            Some(text) => match write(text, self.window.as_deref()) {
+                Ok(()) => {
+                    self.copy_confirmation_until =
+                        Some(Instant::now() + Duration::from_millis(1200))
+                }
+                Err(error) => {
+                    self.workspace_notice = Some(format!("Could not copy output: {error}"))
+                }
+            },
+            None => self.workspace_notice = Some("No completed shell output available".into()),
+        }
+        self.invalidate_frame();
     }
 
     fn copy_selection(&mut self, write: impl FnOnce(&str, Option<&Window>) -> std::io::Result<()>) {
@@ -2254,7 +2336,7 @@ impl Application {
 
     fn tick_copy_confirmation(&mut self, now: Instant) -> Option<Instant> {
         let deadline = self.copy_confirmation_until?;
-        if self.terminal.copy_mode_active() && now < deadline {
+        if now < deadline {
             return Some(deadline);
         }
         self.copy_confirmation_until = None;
@@ -2670,6 +2752,7 @@ impl Application {
                 renderer.set_transparent_background_colors(
                     self.config.window.transparent_background_colors,
                 );
+                apply_shader(&mut renderer, self.config.window.custom_shader.as_deref());
                 self.renderer = Some(renderer);
                 startup_milestone("renderer-ready");
                 self.fullscreen.observe(window.fullscreen().is_some());
@@ -2753,10 +2836,9 @@ impl Application {
         };
 
         let scrollback_input_enabled = self.scrollbar_input_enabled();
-        let show_copy_confirmation = self.terminal.copy_mode_active()
-            && self
-                .copy_confirmation_until
-                .is_some_and(|deadline| Instant::now() < deadline);
+        let show_copy_confirmation = self
+            .copy_confirmation_until
+            .is_some_and(|deadline| Instant::now() < deadline);
 
         let title_bar = self.custom_title_bar();
         let size = self
@@ -2810,8 +2892,10 @@ impl Application {
             })
             .collect();
         drop(ui_stage);
+        renderer.set_text_options(self.config.cursor.animation, self.config.font.ligatures);
         renderer.set_cursor_blink_visible(self.cursor_blink.visible);
         let outcome = renderer.redraw_panes(&panes, overlay.as_ref(), show_copy_confirmation);
+        let animating = renderer.animation_active();
         if matches!(
             outcome,
             RedrawOutcome::Presented | RedrawOutcome::PresentedSuboptimal
@@ -2846,7 +2930,7 @@ impl Application {
                 if outcome == RedrawOutcome::PresentedSuboptimal {
                     self.recovery_redraw.begin();
                 }
-                if self.recovery_redraw.presented() {
+                if self.recovery_redraw.presented() || animating {
                     self.invalidate_frame();
                 }
             }
@@ -4065,12 +4149,18 @@ impl ApplicationHandler<PtyWake> for Application {
                             return;
                         }
                         self.alternate_scroll_remainder = 0.0;
+                        let old = self.terminal.viewport_offset();
                         if scroll_terminal_for_wheel(
                             &mut self.terminal,
                             delta,
                             metrics.height(),
                             &mut self.wheel_remainder,
                         ) {
+                            if self.config.window.smooth_scrolling
+                                && let Some(renderer) = &mut self.renderer
+                            {
+                                renderer.animate_wheel(old, self.terminal.viewport_offset());
+                            }
                             self.invalidate_frame();
                         }
                     } else {
@@ -4182,7 +4272,12 @@ impl ApplicationHandler<PtyWake> for Application {
                     self.handle_tab_picker_key(&event.logical_key, event.text.as_deref());
                 } else if let Some(command) = self.terminal_command(event.physical_key) {
                     if !event.repeat
-                        || !matches!(command, Command::ToggleCopyMode | Command::OpenFileHints)
+                        || !matches!(
+                            command,
+                            Command::ToggleCopyMode
+                                | Command::OpenFileHints
+                                | Command::CopyLastOutput
+                        )
                     {
                         self.dispatch_command(command);
                         if self.terminal.copy_mode_active() {
@@ -7709,6 +7804,26 @@ mod tests {
         assert!(!app.expire_synchronized_updates(deadline, true));
         assert_eq!(app.terminal.screen().cell(0, 0).unwrap().character(), 'A');
         assert_eq!(app.terminal.screen().cell(0, 1).unwrap().character(), ' ');
+    }
+
+    #[test]
+    fn prompt_commands_navigate_pty_output() {
+        let mut app = Application::default();
+        app.terminal.resize(TerminalDimensions::new(8, 2).unwrap());
+        app.handle_pty_event(PtyWorkerEvent::Output(PtyOutput::Bytes(
+            b"\x1b]133;A\x07one\r\n2\r\n3\r\n\x1b]133;A\x07two".to_vec(),
+        )));
+        app.config = Config::parse(include_str!("../../../config.example.toml")).unwrap();
+        app.modifiers = ModifiersState::CONTROL | ModifiersState::SHIFT;
+        for (code, expected, offset) in [
+            (KeyCode::PageUp, Command::PreviousPrompt, 2),
+            (KeyCode::PageDown, Command::NextPrompt, 0),
+        ] {
+            let command = app.terminal_command(PhysicalKey::Code(code)).unwrap();
+            assert_eq!(command, expected);
+            app.dispatch_command(command);
+            assert_eq!(app.terminal.viewport_offset(), offset);
+        }
     }
 
     #[test]

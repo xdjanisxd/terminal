@@ -27,10 +27,76 @@ file that is absent restores defaults for live-reloaded settings; other read
 errors, including permission or I/O failures, retain the last valid configuration.
 
 The app reloads valid changes to Linux window opacity, theme, bindings, project palette entries, and shell selection
-while running. Font settings and startup workspace definitions are applied
+while running. Font family, size, bold intensity and startup workspace definitions are applied
 when the app starts; restart after editing those. Runtime font shortcuts change
 the current size without editing the file, and reset returns to the configured
 startup size. Existing running panes are not rebuilt when the file changes.
+
+## Copy Last Output
+
+Choose **Copy Last Output** from the command palette or use `Ctrl+Shift+Y`
+in the primary screen. If your configuration replaces the default shortcuts,
+add this entry to the bindings list.
+
+```toml
+[[bindings]]
+key = "Ctrl+Shift+Y"
+command = "copy_last_output"
+```
+
+Start a new integrated Linux Bash (4.4 or newer) or Zsh session. Try
+`printf 'first\nsecond\n'`, wait for the next prompt and copy. The clipboard
+should contain the two lines without the command or prompt. Other shells can
+supply OSC 133;C before output and OSC 133;D after it. OSC 133;A alone only
+marks prompt readiness.
+
+Each pane captures plain text from primary-screen cells. Soft wraps are joined,
+line padding and one final newline are removed. The result reflects terminal
+rendering, so progress bars, cursor rewrites and full-screen programs may not
+yield a transcript. Output that exceeds 256 KiB or loses its start from
+scrollback during capture is unavailable. Empty or unavailable output leaves
+the clipboard unchanged. Shell markers alone never write to the clipboard.
+
+## Custom shaders
+
+Open the palette with `Ctrl+Shift+P` and search for **Shader**. Choose **CRT**,
+**Scanlines**, **Glow** or **Off** for the current session. To persist an effect,
+set one option under the existing `[window]` section. Omitting the field turns
+the effect off by default.
+
+```toml
+[window]
+custom_shader = "crt" # or "scanlines", "glow", or a file such as "effects/tint.wgsl"
+```
+
+A file path resolves relative to the configuration file. Use trusted UTF-8 WGSL
+files up to 256 KiB. Save the configuration again after editing the shader to
+reload it. File and GPU validation errors go to stderr and leave the last
+working effect in place. A custom shader runs on the GPU for each rendered
+frame, including tabs and overlays. It adds no idle animation loop.
+
+Example `effects/tint.wgsl`:
+
+```wgsl
+fn effect(rgb: vec3<f32>, pixel: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
+    let light = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+    return light * vec3(0.55, 1.0, 0.70);
+}
+```
+
+`pixel` is the physical pixel center from the top left and `size` is the
+frame size in pixels. `rgb` is unpremultiplied RGB in the render target's
+sampling space (linear for sRGB targets). Use `sample_rgb(pixel + offset)`
+for neighboring pixels with edge clamping. The compositor clamps the result
+to 0–1 and retains window alpha. See the [bundled effects](../shaders/).
+
+## Motion
+
+Set `smooth_scrolling = true` in `[window]` to ease local wheel scrolling over
+115 ms. Mouse-reporting programs and alternate-screen applications retain their
+normal input. Selections and overlays use the exact viewport immediately.
+Set `animation = true` in `[cursor]` to ease cursor movement over 75 ms.
+Both are off by default and reload while running.
 
 ## Cursor
 
@@ -220,17 +286,21 @@ provided; any desired flags or launcher arguments must be explicit.
 
 ## Font
 
-`[font]` has three optional fields:
+`[font]` has four optional fields:
 
 | Field | Value | Default |
 | --- | --- | --- |
 | `family` | Name of an installed monospace font | Platform-selected monospace font |
 | `size` | Integer logical pixels from 1 through 256 | `16` |
+| `ligatures` | Shape adjacent programming operators together | `true` |
 | `bold_intensity` | Finite number from `0.75` through `1.25` | `1.0` |
 
 The renderer scales the size for display DPI. A missing or proportional family
 can prevent renderer initialization. The font shortcuts adjust size during the
-current run; editing `[font]` requires a restart.
+current run. Only `ligatures` reloads while running. Use a font with programming
+ligatures such as JetBrains Mono. Runs of up to eight adjacent ASCII operators
+with matching styling can form glyphs such as `=>`, `!=` and `->`. Selection,
+copying and cursor addressing continue to use the original cells.
 
 SGR italic uses the family's native Italic or Oblique face when that face
 covers the text. SGR bold italic looks for the corresponding heavier face and
@@ -406,7 +476,7 @@ The complete command names accepted in a binding are:
 
 | Area | Commands |
 | --- | --- |
-| Clipboard and scrollback | `copy`, `paste`, `page_up`, `page_down`, `toggle_copy_mode` |
+| Clipboard and scrollback | `copy`, `copy_last_output`, `paste`, `page_up`, `page_down`, `previous_prompt`, `next_prompt`, `toggle_copy_mode` |
 | Keyboard selection | `select_left`, `select_right`, `select_word_left`, `select_word_right` |
 | Font | `increase_font_size`, `decrease_font_size`, `reset_font_size` |
 | Pickers and workspaces | `open_palette`, `open_url_hints`, `open_tab_picker`, `save_current_workspace`, `set_pane_startup_command`, `clear_pane_startup_command`, `open_workspace_picker`, `delete_workspace`, `open_target` |
@@ -416,6 +486,25 @@ These are command names, not all default shortcuts. The example has every
 default binding with a short comment. The command palette also lists app
 commands and project actions. `rename_tab` prompts for a local title;
 palette and prompt input do not reach the PTY.
+
+Use `Ctrl+Shift+PageUp` and `Ctrl+Shift+PageDown` or the palette commands
+**Previous Shell Prompt** and **Next Shell Prompt** to navigate relative to
+the top of the primary viewport. Each pane remembers up to 4096 OSC 133;A
+prompt rows in memory. Width changes clear the marks because lines reflow.
+No command text is stored by this feature.
+
+If an older configuration lists explicit bindings, add both entries below.
+Without them the shell receives the modified page keys and may echo `5~` or `6~`.
+
+```toml
+[[bindings]]
+key = "Ctrl+Shift+PageUp"
+command = "previous_prompt"
+
+[[bindings]]
+key = "Ctrl+Shift+PageDown"
+command = "next_prompt"
+```
 
 The `page_up` and `page_down` shortcuts scroll local history on the primary
 screen. On the alternate screen, application input takes over those shortcuts.

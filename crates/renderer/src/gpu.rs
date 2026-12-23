@@ -593,64 +593,91 @@ impl DrawResources {
     }
 
     /// Allocate only for translucent frames, retaining the opaque rendering path.
+    fn build_composition(&self, device: &wgpu::Device, effect: &str) -> CompositionPipeline {
+        let source = include_str!("composition.wgsl").replace("// EFFECT", effect);
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("terminal composition layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("terminal composition shader"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("terminal composition pipeline layout"),
+            bind_group_layouts: &[&layout],
+            push_constant_ranges: &[],
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("terminal stored premultiplication"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vertex"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some(if self.format.is_srgb() {
+                    "srgb_fragment"
+                } else {
+                    "linear_fragment"
+                }),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: self.format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        });
+        CompositionPipeline { layout, pipeline }
+    }
+
+    /// Validate the complete pipeline before replacing the last usable effect.
+    pub(super) fn set_effect(
+        &mut self,
+        device: &wgpu::Device,
+        effect: Option<&str>,
+    ) -> Result<(), String> {
+        let next = if let Some(source) = effect {
+            device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let pipeline = self.build_composition(device, source);
+            if let Some(error) = pollster::block_on(device.pop_error_scope()) {
+                return Err(error.to_string());
+            }
+            Some(pipeline)
+        } else {
+            None
+        };
+        self.composition_pipeline = next;
+        self.composition = None;
+        Ok(())
+    }
+
     pub(super) fn composition_target(
         &mut self,
         device: &wgpu::Device,
         size: crate::SurfaceSize,
     ) -> wgpu::TextureView {
         if self.composition_pipeline.is_none() {
-            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("terminal composition layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                }],
-            });
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("terminal composition shader"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("composition.wgsl").into()),
-            });
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("terminal composition pipeline layout"),
-                bind_group_layouts: &[&layout],
-                push_constant_ranges: &[],
-            });
-            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("terminal stored premultiplication"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vertex"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(if self.format.is_srgb() {
-                        "srgb_fragment"
-                    } else {
-                        "linear_fragment"
-                    }),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: self.format,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: Default::default(),
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview: None,
-                cache: None,
-            });
-            self.composition_pipeline = Some(CompositionPipeline { layout, pipeline });
+            self.composition_pipeline = Some(self.build_composition(device,
+                "fn effect(rgb: vec3<f32>, pixel: vec2<f32>, size: vec2<f32>) -> vec3<f32> { return rgb; }"));
         }
         if self
             .composition
@@ -915,6 +942,7 @@ impl DrawResources {
         let mut background_count = 0;
         let cell_width = frame.cell_metrics.width() as f32;
         let cell_height = frame.cell_metrics.height() as f32;
+        let content_y = pane[1] as f32 + (data.scroll_shift * cell_height).round();
         self.rectangles.clear();
         self.glyphs.clear();
         self.rectangles
@@ -927,7 +955,7 @@ impl DrawResources {
                     self.rectangles.push(RectInstance {
                         rect: to_clip_rect(
                             pane[0] as f32 + cell.column as f32 * cell_width,
-                            pane[1] as f32 + cell.row as f32 * cell_height,
+                            content_y + cell.row as f32 * cell_height,
                             cell.width as f32 * cell_width,
                             cell_height,
                             frame.surface_size,
@@ -941,7 +969,7 @@ impl DrawResources {
         let replacement_count = background_count;
         for cell in &data.cells {
             let x = pane[0] as f32 + pane_draw.text_offset[0] + cell.column as f32 * cell_width;
-            let y = pane[1] as f32 + pane_draw.text_offset[1] + cell.row as f32 * cell_height;
+            let y = content_y + pane_draw.text_offset[1] + cell.row as f32 * cell_height;
             let width = cell.width as f32 * cell_width;
             if !transparent && cell.background != data.surface_background {
                 self.rectangles.push(RectInstance {
@@ -1000,8 +1028,8 @@ impl DrawResources {
             };
             overlays.push(RectInstance {
                 rect: to_clip_rect(
-                    pane[0] as f32 + cursor.column as f32 * cell_width + x,
-                    pane[1] as f32 + cursor.row as f32 * cell_height + y,
+                    pane[0] as f32 + (cursor.column as f32 + data.cursor_shift[0]) * cell_width + x,
+                    pane[1] as f32 + (cursor.row as f32 + data.cursor_shift[1]) * cell_height + y,
                     width,
                     height,
                     frame.surface_size,
@@ -1151,9 +1179,8 @@ impl DrawResources {
             let x = pane[0] as f32
                 + placement.column as f32 * cell_width
                 + placement.pixel_offset_x as f32;
-            let y = pane[1] as f32
-                + placement.row as f32 * cell_height
-                + placement.pixel_offset_y as f32;
+            let y =
+                content_y + placement.row as f32 * cell_height + placement.pixel_offset_y as f32;
             if x >= (pane[0] + pane[2]) as f32
                 || y >= (pane[1] + pane[3]) as f32
                 || x + width <= pane[0] as f32
@@ -1181,7 +1208,7 @@ impl DrawResources {
                 continue;
             }
             let x = pane[0] as f32 + pane_draw.text_offset[0] + cell.column as f32 * cell_width;
-            let y = pane[1] as f32 + pane_draw.text_offset[1] + cell.row as f32 * cell_height;
+            let y = content_y + pane_draw.text_offset[1] + cell.row as f32 * cell_height;
             let width = cell.width as f32 * cell_width;
             if (cell.character == ' ' && cell.text.as_str().len() == 1) || cell.character == '\0' {
                 continue;
@@ -1200,7 +1227,13 @@ impl DrawResources {
             let advance: f32 = shaped.glyphs().iter().map(|glyph| glyph.advance()).sum();
             let mut pen = 0.0;
             for shaped_glyph in shaped.glyphs() {
-                let glyph_pen = pen;
+                // Programming fonts can substitute several contextual glyphs
+                // for an operator. Anchor each ASCII cluster to its grid column.
+                let glyph_pen = if cell.width > 1 && cell.text.as_str().is_ascii() {
+                    shaped_glyph.cluster_range().start as f32 * cell_width
+                } else {
+                    pen
+                };
                 pen += shaped_glyph.advance();
                 let key = GpuGlyphKey {
                     face: shaped_glyph.face_cache_identity(),
@@ -2263,6 +2296,69 @@ mod tests {
 
     #[test]
     #[ignore = "requires a native GPU adapter"]
+    fn native_gpu_effects_preserve_alpha_and_reject_invalid_reloads() {
+        #[cfg(target_os = "linux")]
+        let _guard = super::native_gpu_test_guard();
+        let instance = wgpu::Instance::new(&Default::default());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&crate::renderer_device_descriptor()))
+                .unwrap();
+        for format in [
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        ] {
+            let mut resources = DrawResources::new(&device, format);
+            let size = SurfaceSize::new(64, 8).unwrap();
+            let output = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("effect readback"),
+                size: wgpu::Extent3d {
+                    width: 64,
+                    height: 8,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = output.create_view(&Default::default());
+            let render = |resources: &mut DrawResources| {
+                let draw = resources.composition_target(&device, size);
+                crate::clear_background(
+                    &device,
+                    &queue,
+                    &draw,
+                    [0.75, 0.65, 0.55, 0.5],
+                    format,
+                    false,
+                );
+                resources.compose(&device, &queue, &view);
+                read_rgba(&device, &queue, &output)
+            };
+            let plain = render(&mut resources);
+            for source in [
+                include_str!("../../../shaders/scanlines.wgsl"),
+                include_str!("../../../shaders/crt.wgsl"),
+                include_str!("../../../shaders/glow.wgsl"),
+                "fn effect(rgb: vec3<f32>, pixel: vec2<f32>, size: vec2<f32>) -> vec3<f32> { return rgb.bgr; }",
+            ] {
+                resources.set_effect(&device, Some(source)).unwrap();
+                let filtered = render(&mut resources);
+                assert!(plain != filtered);
+                assert!(filtered.as_chunks::<4>().0.iter().all(|p| p[3] == plain[3]));
+                assert!(resources.set_effect(&device, Some("invalid WGSL")).is_err());
+                assert!(render(&mut resources) == filtered);
+            }
+            resources.set_effect(&device, None).unwrap();
+            assert!(render(&mut resources) == plain);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a native GPU adapter"]
     fn native_gpu_validates_terminal_pipelines() {
         #[cfg(target_os = "linux")]
         let _gpu_test = super::native_gpu_test_guard();
@@ -2286,6 +2382,90 @@ mod tests {
         .expect("native GPU device");
 
         let _resources = DrawResources::new(&device, wgpu::TextureFormat::Bgra8UnormSrgb);
+    }
+
+    #[test]
+    #[ignore = "requires a GPU and JetBrainsMono Nerd Font Mono"]
+    fn native_gpu_operator_and_motion_pixels() {
+        #[cfg(target_os = "linux")]
+        let _gpu_test = super::native_gpu_test_guard();
+        const WIDTH: u32 = 128;
+        const HEIGHT: u32 = 128;
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&crate::renderer_device_descriptor()))
+                .unwrap();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("operator and motion target"),
+            size: wgpu::Extent3d {
+                width: WIDTH,
+                height: HEIGHT,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target = texture.create_view(&Default::default());
+        let mut fonts =
+            FontSystem::load_system(FontRequest::Family("JetBrainsMono Nerd Font Mono".into()))
+                .unwrap();
+        let theme = crate::RenderTheme::default();
+        let mut resources = DrawResources::new(&device, format);
+        let metrics = fonts.cell_metrics(1., 16.).unwrap();
+        let mut render = |data: &TerminalRenderData| {
+            resources.draw(
+                &device,
+                &queue,
+                FrameContext {
+                    target: &target,
+                    surface_size: SurfaceSize::new(WIDTH, HEIGHT).unwrap(),
+                    cell_metrics: metrics,
+                    ui: &theme.ui,
+                },
+                data,
+                &mut fonts,
+            );
+            read_rgba(&device, &queue, &texture)
+        };
+        let mut state = TerminalState::new(TerminalDimensions::new(8, 4).unwrap());
+        terminal_core::TerminalParser::new()
+            .advance(&mut state, b" =>")
+            .unwrap();
+        let mut data = TerminalRenderData::from_terminal(&state);
+        let plain = render(&data);
+        crate::ligatures::group(&mut data.cells);
+        let joined = render(&data);
+        assert!(plain != joined);
+        let w = metrics.width();
+        let h = metrics.height();
+        let pixel = |frame: &[u8], x, y| {
+            let i = ((y * WIDTH + x) * 4) as usize;
+            <[u8; 4]>::try_from(&frame[i..i + 4]).unwrap()
+        };
+        let bg = pixel(&joined, 0, 0);
+        for col in [1, 2] {
+            assert!((0..h).any(|y| (col * w..(col + 1) * w).any(|x| pixel(&joined, x, y) != bg)));
+        }
+        data.cursor_shift = [0.5, 0.5];
+        let moved = render(&data);
+        assert_ne!(pixel(&joined, 3 * w, 0), bg);
+        assert_eq!(pixel(&moved, 3 * w, 0), bg);
+        assert_ne!(pixel(&moved, 4 * w, h), bg);
+        data.cursor = None;
+        data.scroll_shift = -0.5;
+        let shifted = render(&data);
+        let dy = (h as f32 * 0.5).round() as u32;
+        for y in 0..h - dy {
+            for x in w..3 * w {
+                assert_eq!(pixel(&shifted, x, y), pixel(&joined, x, y + dy));
+            }
+        }
     }
 
     #[test]
@@ -2831,6 +3011,7 @@ mod tests {
                             &theme,
                             opacity,
                             transparent,
+                            None,
                         );
                         for (index, (data, rect, focused_border)) in data.iter().enumerate() {
                             resources.draw_pane(

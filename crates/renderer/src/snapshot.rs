@@ -191,6 +191,8 @@ pub struct TerminalRenderData {
     pub cells: Vec<RenderCell>,
     pub cursor: Option<CursorRenderData>,
     pub cursor_color: Rgba,
+    pub cursor_shift: [f32; 2],
+    pub scroll_shift: f32,
     pub copy_mode_border: bool,
     pub surface_background: Rgba,
     pub scrollbar: Option<ScrollbarRenderData>,
@@ -214,14 +216,31 @@ impl TerminalRenderData {
         opacity: f32,
         transparent_background_colors: bool,
     ) -> Self {
+        Self::project(state, theme, opacity, transparent_background_colors, None)
+    }
+
+    pub(super) fn project(
+        state: &TerminalState,
+        theme: &RenderTheme,
+        opacity: f32,
+        transparent_background_colors: bool,
+        scroll: Option<f32>,
+    ) -> Self {
+        let offset = scroll.map_or_else(|| state.viewport_offset(), |p| p.ceil() as usize);
+        let shift = scroll.map_or(0., |p| p - offset as f32);
         let mut surface_background = theme.background;
         surface_background.0[3] = opacity;
         let dimensions = state.dimensions();
         let mut cells = Vec::with_capacity(dimensions.cell_count() / 4);
         let default_cell = terminal_core::Cell::default();
-        for row in 0..dimensions.rows() {
+        for row in 0..dimensions.rows() + usize::from(shift != 0.) {
             for column in 0..dimensions.columns() {
-                let cell = state.viewport_cell(row, column).unwrap_or(&default_cell);
+                let cell = if scroll.is_some() {
+                    state.scrollback_view_cell(offset, row, column)
+                } else {
+                    state.viewport_cell(row, column)
+                }
+                .unwrap_or(&default_cell);
                 if cell.occupancy() == CellOccupancy::WideContinuation {
                     continue;
                 }
@@ -307,8 +326,7 @@ impl TerminalRenderData {
                     blinking: false,
                 })
         } else {
-            (state.viewport_offset() == 0
-                && state.terminal_modes().cursor_visibility() == CursorVisibility::Visible)
+            (offset == 0 && state.terminal_modes().cursor_visibility() == CursorVisibility::Visible)
                 .then(|| {
                     let cursor = state.cursor();
                     CursorRenderData {
@@ -332,12 +350,14 @@ impl TerminalRenderData {
             cells,
             cursor,
             cursor_color: theme.cursor,
+            cursor_shift: [0.; 2],
+            scroll_shift: shift,
             copy_mode_border: state.copy_mode_active(),
             surface_background,
             scrollbar,
             scrollbar_hover: None,
             search_markers: Vec::new(),
-            graphics: state.graphics_placements(),
+            graphics: state.graphics_at_offset(offset),
         }
     }
 
@@ -438,6 +458,23 @@ mod tests {
         CellColor, CursorVisibility, InverseVideo, TerminalDimensions, TerminalParser,
         TerminalState, UnderlineStyle,
     };
+
+    #[test]
+    fn fractional_scroll_includes_both_edges_and_preserves_viewport() {
+        let mut state = TerminalState::new(TerminalDimensions::new(4, 2).unwrap());
+        TerminalParser::new()
+            .advance(&mut state, b"A\r\nB\r\nC\r\nD")
+            .unwrap();
+        state.scroll_viewport_rows(2);
+        let data =
+            TerminalRenderData::project(&state, &RenderTheme::default(), 1., true, Some(0.75));
+        assert_eq!(data.scroll_shift, -0.25);
+        assert_eq!(
+            data.cells.iter().map(|c| c.character).collect::<String>(),
+            "BCD"
+        );
+        assert_eq!(state.viewport_offset(), 2);
+    }
 
     #[test]
     fn emoji_projection_and_selection_keep_terminal_cell_spans() {
