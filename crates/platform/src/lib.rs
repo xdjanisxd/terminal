@@ -3,6 +3,65 @@
 use raw_window_handle::HasWindowHandle;
 use std::io;
 
+/// Returns the resident memory used by the current process, in bytes.
+/// Returns `None` when the operating system cannot provide the measurement.
+pub fn resident_memory_bytes() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
+        let kibibytes = line.split_whitespace().nth(1)?.parse::<u64>().ok()?;
+        kibibytes.checked_mul(1024)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
+        let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+        // SAFETY: the buffer matches PROC_PIDTASKINFO and is writable for size bytes.
+        let written = unsafe {
+            libc::proc_pidinfo(
+                libc::getpid(),
+                libc::PROC_PIDTASKINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size,
+            )
+        };
+        // SAFETY: only access a complete task record returned by proc_pidinfo.
+        (written == size).then(|| unsafe { info.assume_init() }.pti_resident_size)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::ProcessStatus::{
+            GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+        };
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut counters = PROCESS_MEMORY_COUNTERS {
+            cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: counters has the size declared in cb and is writable.
+        let ok = unsafe {
+            GetProcessMemoryInfo(
+                GetCurrentProcess(),
+                &mut counters,
+                std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            )
+        };
+        (ok != 0).then_some(counters.WorkingSetSize as u64)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    None
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn resident_memory_in_bytes() {
+    if std::path::Path::new("/proc/self/status").is_file() {
+        assert!(resident_memory_bytes().is_some_and(|bytes| bytes >= 1024));
+    }
+}
+
 /// Exact names supplied by the local OS, without DNS lookup or trusting the
 /// shell's HOSTNAME/COMPUTERNAME environment. Failure rejects named authorities.
 pub fn local_hostnames() -> Vec<String> {

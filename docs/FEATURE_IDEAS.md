@@ -8,6 +8,7 @@ Terminal already provides GPU rendering, tabs, nested split panes, saved workspa
 
 ## Implemented first steps
 
+- [Developer HUD](../README.md#developer-hud) shows live rendering and terminal metrics.
 - Cursor animation and smooth wheel scrolling are available and off by default.
 - Programming ligatures are on by default in compatible fonts.
 - Copy Last Output uses shell output markers. Custom WGSL shaders and CRT, scanlines and glow presets are available.
@@ -42,7 +43,6 @@ See [configuration](CONFIG.md) for scope, settings, and shortcuts.
 - Extend ligature support and verify shaping, fallback, and cell placement across platforms.
 - Add a built-in visual test center for RGB triangle, color wheel, rotating cube, 256-color palette, truecolor gradients, Unicode, emoji, text styles, box drawing, Kitty images, scroll stress, and frame pacing.
 - Add a terminal inspector that reports a cell's character, Unicode code point, colors, font, coordinates, width, and attributes.
-- Add a developer HUD showing renderer, FPS, frame time, glyph cache, memory use, PTY throughput, pane count, and scrollback size.
 
 ### Workflow and connections
 
@@ -70,10 +70,9 @@ See [configuration](CONFIG.md) for scope, settings, and shortcuts.
 5. Tab icons and activity indicators.
 6. Undercurl and additional text styles.
 7. Quake mode.
-8. Developer HUD.
-9. Extended ligature coverage and cross-platform validation.
-10. IPC and CLI control.
-11. Persistent sessions and daemon architecture.
-12. Animated shader effects.
+8. Extended ligature coverage and cross-platform validation.
+9. IPC and CLI control.
+10. Persistent sessions and daemon architecture.
+11. Animated shader effects.
 
 This ordering is a planning suggestion. It does not establish a release schedule.

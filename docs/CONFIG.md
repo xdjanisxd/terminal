@@ -447,6 +447,17 @@ existing shortcuts and overlays.
 
 ## Key bindings and commands
 
+The default `Shift+F12` shortcut runs **Toggle Developer HUD**. If your config
+already defines bindings, add this entry to keep the shortcut or change `key`
+to use another combination. Omitting it from a custom list passes Shift+F12
+through to the focused terminal application.
+
+```toml
+[[bindings]]
+key = "Shift+F12"
+command = "toggle_developer_hud"
+```
+
 The built-in paste shortcuts are Ctrl+Shift+V and, on Linux, Shift+Insert.
 They read the regular clipboard (X11 CLIPBOARD, rather than PRIMARY) and paste
 into the focused pane, using that pane's bracketed-paste mode. Linux clipboard
@@ -479,7 +490,7 @@ The complete command names accepted in a binding are:
 | Clipboard and scrollback | `copy`, `copy_last_output`, `paste`, `page_up`, `page_down`, `previous_prompt`, `next_prompt`, `toggle_copy_mode` |
 | Keyboard selection | `select_left`, `select_right`, `select_word_left`, `select_word_right` |
 | Font | `increase_font_size`, `decrease_font_size`, `reset_font_size` |
-| Pickers and workspaces | `open_palette`, `open_url_hints`, `open_tab_picker`, `save_current_workspace`, `set_pane_startup_command`, `clear_pane_startup_command`, `open_workspace_picker`, `delete_workspace`, `open_target` |
+| Pickers and workspaces | `open_palette`, `toggle_developer_hud`, `open_url_hints`, `open_tab_picker`, `save_current_workspace`, `set_pane_startup_command`, `clear_pane_startup_command`, `open_workspace_picker`, `delete_workspace`, `open_target` |
 | Tabs and panes | `new_tab`, `split_horizontal`, `split_vertical`, `next_tab`, `previous_tab`, `next_pane`, `previous_pane`, `focus_pane_left`, `focus_pane_right`, `focus_pane_up`, `focus_pane_down`, `resize_pane_left`, `resize_pane_right`, `resize_pane_up`, `resize_pane_down`, `toggle_pane_zoom`, `close_pane`, `rename_tab` |
 
 These are command names, not all default shortcuts. The example has every

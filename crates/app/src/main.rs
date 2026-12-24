@@ -11,6 +11,7 @@ mod commands;
 #[path = "tests/copy_mode.rs"]
 mod copy_mode_tests;
 mod cwd;
+mod developer_hud;
 mod file_hints;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "tests/file_hints_native.rs"]
@@ -20,6 +21,9 @@ use cwd::local_cwd_from_osc7;
 #[cfg(test)]
 #[path = "tests/cwd_inheritance.rs"]
 mod cwd_inheritance_tests;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "tests/linux_developer_hud.rs"]
+mod linux_developer_hud_tests;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "tests/linux_palette.rs"]
 mod linux_palette_tests;
@@ -114,6 +118,8 @@ struct Application {
     exited_panes: HashSet<PaneId>,
     session_exit_requested: bool,
     frame: FrameState,
+    hud: Option<developer_hud::Hud>,
+    occluded: bool,
     dpi_size_sync: PhysicalSizeSync,
     pending_resize: PendingResize,
     surface_restore: SurfaceRestore,
@@ -432,6 +438,7 @@ impl StartupPresentation {
 #[derive(Debug, Default)]
 struct FrameState {
     dirty: bool,
+    hud_only: bool,
     redraw_requested: bool,
     #[cfg(test)]
     requests_armed: usize,
@@ -499,6 +506,7 @@ impl FrameState {
     /// when the app has not queued damage.
     fn begin_redraw(&mut self) {
         self.redraw_requested = false;
+        self.hud_only = false;
         self.dirty = false;
     }
 
@@ -799,6 +807,8 @@ impl Default for Application {
             exited_panes: HashSet::new(),
             session_exit_requested: false,
             frame: FrameState::default(),
+            hud: None,
+            occluded: false,
             dpi_size_sync: PhysicalSizeSync::default(),
             pending_resize: PendingResize::default(),
             surface_restore: SurfaceRestore::default(),
@@ -1683,6 +1693,16 @@ impl Application {
                 {
                     self.set_font_size(size);
                 }
+            }
+            Command::ToggleDeveloperHud => {
+                self.hud = self
+                    .hud
+                    .is_none()
+                    .then(|| developer_hud::Hud::new(Instant::now()));
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.set_developer_hud(None);
+                }
+                self.invalidate_frame();
             }
             Command::OpenPalette => {
                 self.prepare_panel_input();
@@ -2819,6 +2839,11 @@ impl Application {
             output_drained_before_redraw |= self.drain_pty_events(false);
         }
         self.validate_url_hints();
+        let measure = self
+            .hud
+            .as_ref()
+            .filter(|hud| hud.running() && (!self.frame.hud_only || output_drained_before_redraw))
+            .map(|_| Instant::now());
         self.frame.begin_redraw();
         let ui_stage = startup_stage("initial-ui-and-pane-layout");
         let (overlay, palette) = if let Some(confirmation) = self.window_close_panel() {
@@ -2895,6 +2920,16 @@ impl Application {
         renderer.set_text_options(self.config.cursor.animation, self.config.font.ligatures);
         renderer.set_cursor_blink_visible(self.cursor_blink.visible);
         let outcome = renderer.redraw_panes(&panes, overlay.as_ref(), show_copy_confirmation);
+        if let Some(started) = measure
+            && matches!(
+                outcome,
+                RedrawOutcome::Presented | RedrawOutcome::PresentedSuboptimal
+            )
+            && let Some(hud) = &mut self.hud
+        {
+            let now = Instant::now();
+            hud.presented(now, now.duration_since(started));
+        }
         let animating = renderer.animation_active();
         if matches!(
             outcome,
@@ -2945,7 +2980,49 @@ impl Application {
         Some(outcome)
     }
 
+    fn tick_developer_hud(&mut self, now: Instant) -> Option<Instant> {
+        let hud = self.hud.as_mut()?;
+        let window = self.window.as_ref()?;
+        let renderer = self.renderer.as_mut()?;
+        if let Some(deadline) = hud.deadline()
+            && now < deadline
+            && !self.occluded
+        {
+            return Some(deadline);
+        }
+        let size = window.inner_size();
+        if self.occluded
+            || size.width == 0
+            || size.height == 0
+            || window.is_minimized() == Some(true)
+        {
+            hud.pause();
+            return None;
+        }
+        if hud.refresh_due(now) {
+            renderer.set_developer_hud(Some(hud.values(
+                now,
+                renderer.hud_metrics(),
+                terminal_platform::resident_memory_bytes(),
+                self.workspace.panes().len(),
+                self.terminal.scrollback_len(),
+            )));
+            self.invalidate_hud();
+        }
+        self.hud.as_ref()?.deadline()
+    }
+
+    // A regular invalidation can arrive before or after this tick. In either
+    // order the coalesced presentation belongs in the frame statistics.
+    fn invalidate_hud(&mut self) {
+        if !self.frame.dirty {
+            self.invalidate_frame();
+            self.frame.hud_only = true;
+        }
+    }
+
     fn invalidate_frame(&mut self) -> bool {
+        self.frame.hud_only = false;
         if self.frame.invalidate()
             && let Some(window) = self.window.as_ref()
         {
@@ -3299,6 +3376,11 @@ impl Application {
             if is_output && let Some(stats) = &mut self.throughput {
                 stats.parse += parse_started.unwrap().elapsed();
             }
+        }
+        if bytes > 0
+            && let Some(hud) = &mut self.hud
+        {
+            hud.output(Instant::now(), bytes);
         }
         self.pty_drain_cursor = schedule.cursor;
         for pane_id in background_output {
@@ -3671,6 +3753,7 @@ impl ApplicationHandler<PtyWake> for Application {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         emit_diagnostic(format_args!("app event=resumed"));
         self.diagnose("resumed");
+        self.occluded = false;
         if self.renderer.is_none() {
             self.create_window_and_renderer(event_loop);
         }
@@ -3681,6 +3764,9 @@ impl ApplicationHandler<PtyWake> for Application {
         self.diagnose("suspended-start");
         self.renderer = None;
         self.frame.suspend();
+        if let Some(hud) = &mut self.hud {
+            hud.pause();
+        }
         self.dpi_size_sync = PhysicalSizeSync::default();
         self.pending_resize = PendingResize::default();
         self.surface_restore = SurfaceRestore::default();
@@ -3738,10 +3824,12 @@ impl ApplicationHandler<PtyWake> for Application {
             }
             self.invalidate_frame();
         }
+        let hud_deadline = self.tick_developer_hud(now);
         let deadline = self
             .selection_edge
             .map(|edge| edge.deadline)
             .into_iter()
+            .chain(hud_deadline)
             .chain(activity_deadline)
             .chain(copy_confirmation_deadline)
             .chain(self.cursor_blink.deadline)
@@ -3822,11 +3910,13 @@ impl ApplicationHandler<PtyWake> for Application {
                 self.diagnose("scale-factor-changed-handled");
             }
             WindowEvent::Occluded(false) => {
+                self.occluded = false;
                 self.diagnose("occluded-false-received");
                 self.surface_restore.defer();
                 self.diagnose("occluded-false-handled");
             }
             WindowEvent::Occluded(true) => {
+                self.occluded = true;
                 self.diagnose("occluded-true-received");
                 self.surface_restore.defer();
                 self.diagnose("occluded-true-handled");
@@ -4275,6 +4365,7 @@ impl ApplicationHandler<PtyWake> for Application {
                         || !matches!(
                             command,
                             Command::ToggleCopyMode
+                                | Command::ToggleDeveloperHud
                                 | Command::OpenFileHints
                                 | Command::CopyLastOutput
                         )
@@ -7999,6 +8090,84 @@ mod tests {
                 !app.inactive_panes.contains_key(&pane.id)
             );
         }
+    }
+
+    #[test]
+    fn hud_refresh_only_excludes_frames_without_terminal_damage() {
+        let mut app = Application::default();
+        app.dispatch_command(Command::ToggleDeveloperHud);
+        app.frame.begin_redraw();
+        app.invalidate_hud();
+        assert!(app.frame.hud_only);
+        app.invalidate_frame();
+        assert!(!app.frame.hud_only);
+        assert!(app.frame.redraw_requested);
+        app.frame.begin_redraw();
+        app.invalidate_frame();
+        app.invalidate_hud();
+        assert!(!app.frame.hud_only);
+    }
+
+    #[test]
+    fn developer_hud_tracks_all_panes_and_focused_history() {
+        let mut app = Application::default();
+        app.dispatch_command(Command::ToggleDeveloperHud);
+        app.handle_pty_event(PtyWorkerEvent::Output(PtyOutput::Bytes(
+            b"line\r\n".repeat(200),
+        )));
+        let original = app.terminal.scrollback_len();
+        assert!(original > 0);
+        app.dispatch_command(Command::SplitVertical);
+        app.dispatch_command(Command::NewTab);
+        assert_eq!(app.workspace.panes().len(), 3);
+        assert_eq!(app.terminal.scrollback_len(), 0);
+        app.dispatch_command(Command::PreviousTab);
+        app.dispatch_command(Command::PreviousPane);
+        assert_eq!(app.terminal.scrollback_len(), original);
+        assert!(app.hud.is_some());
+    }
+
+    #[test]
+    fn shift_f12_toggles_hud_before_function_key_encoding() {
+        let mut app = Application::default();
+        let key = PhysicalKey::Code(KeyCode::F12);
+        app.modifiers = ModifiersState::SHIFT;
+        let command = app.terminal_command(key).unwrap();
+        assert_eq!(command, Command::ToggleDeveloperHud);
+        app.dispatch_command(command);
+        assert!(app.hud.is_some());
+        app.config = Config::parse("bindings = []").unwrap();
+        assert_eq!(app.terminal_command(key), None);
+        assert_eq!(
+            super::function_key_input(&Key::Named(NamedKey::F12), key, app.modifiers),
+            Some(b"\x1b[24;2~".to_vec())
+        );
+    }
+
+    #[test]
+    fn developer_hud_toggles_from_palette_and_custom_binding() {
+        let mut app = Application::default();
+        let pane = app.workspace.active_pane();
+        assert!(app.hud.is_none());
+        app.dispatch_command(Command::OpenPalette);
+        app.handle_palette_key(
+            &Key::Character("developer hud".into()),
+            Some("developer hud"),
+        );
+        app.handle_palette_key(&Key::Named(NamedKey::Enter), None);
+        assert!(app.palette.is_none());
+        assert!(app.hud.is_some());
+        assert_eq!(app.workspace.active_pane(), pane);
+        let config =
+            Config::parse("[[bindings]]\nkey = 'Ctrl+Shift+F12'\ncommand = 'toggle_developer_hud'")
+                .unwrap();
+        app.config = config;
+        let key = PhysicalKey::Code(KeyCode::F12);
+        app.modifiers = ModifiersState::SHIFT;
+        assert!(app.terminal_command(key).is_none());
+        app.modifiers |= ModifiersState::CONTROL;
+        app.dispatch_command(app.terminal_command(key).unwrap());
+        assert!(app.hud.is_none());
     }
 
     #[test]

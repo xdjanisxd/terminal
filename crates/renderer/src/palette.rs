@@ -126,8 +126,65 @@ pub(crate) fn drawing(
     theme: &RenderTheme,
     opacity: f32,
 ) -> Option<PaletteDrawing> {
-    let s = scale as f32;
     let layout = layout(panel, size, content_top, scale, metrics)?;
+    Some(draw_panel(panel, layout, scale, theme, opacity))
+}
+
+pub(crate) fn hud_drawing(
+    values: &[String; 8],
+    size: [u32; 2],
+    top: u32,
+    scale: f64,
+    metrics: CellMetrics,
+    theme: &RenderTheme,
+) -> Option<PaletteDrawing> {
+    let padding = (8.0 * scale).round() as u32;
+    let metrics = metrics.with_vertical_padding((2.0 * scale).round() as u32);
+    let width = 28 * metrics.width() + 2 * padding;
+    let height = 9 * metrics.height() + 2 * padding;
+    if width + 2 * padding > size[0] || top + height + 2 * padding > size[1] {
+        return None;
+    }
+    let labels = [
+        "Renderer",
+        "FPS",
+        "Frame",
+        "Glyphs",
+        "Memory",
+        "PTY in",
+        "Panes",
+        "Scrollback",
+    ];
+    let panel = PalettePanel {
+        placeholder: "DEVELOPER HUD",
+        entries: labels
+            .iter()
+            .zip(values)
+            .map(|(label, value)| format!("{label:<12}{value:>16}"))
+            .collect(),
+        selected: labels.len(),
+        ..Default::default()
+    };
+    let layout = PaletteLayout {
+        rect: [size[0] - width - padding, top + padding, width, height],
+        metrics,
+        first: 0,
+        visible: labels.len(),
+        header: 1,
+        footer: 0,
+        padding,
+    };
+    Some(draw_panel(&panel, layout, scale, theme, 0.94))
+}
+
+fn draw_panel(
+    panel: &PalettePanel,
+    layout: PaletteLayout,
+    scale: f64,
+    theme: &RenderTheme,
+    opacity: f32,
+) -> PaletteDrawing {
+    let s = scale as f32;
     let metrics = layout.metrics;
     let [_, _, width, height] = layout.rect;
     let padding = layout.padding;
@@ -265,7 +322,7 @@ pub(crate) fn drawing(
     if layout.footer != 0 {
         line(rows - 1, panel.footer, theme.ui.muted, None);
     }
-    Some(PaletteDrawing {
+    PaletteDrawing {
         data: TerminalRenderData {
             rows,
             columns: columns as usize,
@@ -285,13 +342,37 @@ pub(crate) fn drawing(
         metrics,
         text_offset: [padding as f32; 2],
         rectangles,
-    })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use terminal_core::{TerminalDimensions, TerminalState};
+
+    #[test]
+    fn developer_hud_stays_inside_content_and_hides_if_too_small() {
+        for scale in [1.0, 1.25, 2.0] {
+            let metrics =
+                CellMetrics::from_physical((8.0 * scale) as u32, (16.0 * scale) as u32, 11.0);
+            let values = std::array::from_fn(|_| "1234".to_owned());
+            let draw =
+                |size| hud_drawing(&values, size, 64, scale, metrics, &RenderTheme::default());
+            let drawing = draw([800, 600]).unwrap();
+            let [x, y, w, h] = drawing.rect;
+            assert!(x > 0 && x + w < 800 && y > 64 && y + h < 600);
+            assert_eq!(drawing.data.rows, 9);
+            assert!(
+                drawing
+                    .data
+                    .cells
+                    .iter()
+                    .any(|cell| cell.row == 8 && cell.character == '4')
+            );
+            assert!(draw([w, 600]).is_none());
+            assert!(draw([800, 64 + h]).is_none());
+        }
+    }
 
     fn panel(selected: usize) -> PalettePanel {
         PalettePanel {

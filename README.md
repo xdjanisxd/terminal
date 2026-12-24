@@ -18,6 +18,22 @@ See [Feature ideas](docs/FEATURE_IDEAS.md) for the development backlog and [Conf
 
 Use the command palette to try [custom shaders](docs/CONFIG.md#custom-shaders), including CRT, scanlines and glow.
 
+## Developer HUD
+
+Press `Shift+F12` or choose **Toggle Developer HUD** in the command palette
+(`Ctrl+Shift+P`) to show or hide the upper-right panel. It starts closed and
+keeps input in the terminal. If you use [custom bindings](docs/CONFIG.md#key-bindings-and-commands),
+add `toggle_developer_hud` to your list.
+
+The HUD refreshes twice a second. FPS counts presented frames over the last
+second and Frame shows their average CPU draw time. Refreshes triggered solely
+by the HUD are excluded. An idle terminal can show zero FPS and `N/A` frame time.
+
+Renderer identifies the graphics backend. Glyphs shows cache entries and capacity.
+Memory reports resident memory for the terminal process. PTY in measures output
+received per second across all tabs, and Panes counts all panes in the window.
+Scrollback shows the focused pane's history in lines.
+
 ## Installation
 
 Current [GitHub Releases](https://github.com/xdjanisxd/terminal/releases) provide portable Linux x86_64 and ARM64 GNU archives. Recent releases do not include Windows or macOS packages; build from source on those systems using the instructions below. Older releases in the history include Windows and macOS assets, but they are older versions of Terminal. Each current Linux archive contains the `terminal` executable, this README, `config.example.toml`, the MIT license, and Linux desktop installation files. Extract it to a directory you keep; you can run the executable there or put it on PATH. You do not need to copy `config.example.toml`: Terminal uses built-in defaults when no user config exists.
@@ -144,6 +160,7 @@ These are the bindings in `terminal-config` on this branch. Commands without a d
 | `Ctrl+Shift+G` | `open_file_hints` | Open a file from visible output in the current Linux Bash or Zsh pane. |
 | `Ctrl+Shift+X` | `toggle_copy_mode` | Navigate and copy terminal output with the keyboard. |
 | `Ctrl+Shift+P` | `open_palette` | Open the command palette. |
+| `Shift+F12` | `toggle_developer_hud` | Show or hide the [Developer HUD](#developer-hud). |
 | `Ctrl+Shift+Space` | `open_tab_picker` | Open the searchable tab picker with the active tab selected. |
 | `Ctrl+Shift+T` | `new_tab` | Open a new tab. |
 | `Ctrl+Shift+E` | `split_vertical` | Split into left and right panes. |

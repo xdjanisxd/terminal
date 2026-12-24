@@ -91,7 +91,7 @@ ansi = [
 # "action" is accepted as an alias for "command".
 # All commands (including those without a default binding):
 # copy, copy_last_output, paste, page_up, page_down, previous_prompt, next_prompt, increase_font_size, decrease_font_size,
-# reset_font_size, open_palette, open_tab_picker, save_current_workspace,
+# reset_font_size, open_palette, toggle_developer_hud, open_tab_picker, save_current_workspace,
 # set_pane_startup_command, clear_pane_startup_command, open_workspace_picker,
 # delete_workspace, open_target, new_tab, split_horizontal, split_vertical,
 # next_tab, previous_tab, next_pane, previous_pane, resize_pane_left,
@@ -167,6 +167,11 @@ command = "reset_font_size"
 [[bindings]]
 key = "Ctrl+Shift+P"
 command = "open_palette"
+
+# Toggle the developer HUD.
+[[bindings]]
+key = "Shift+F12"
+command = "toggle_developer_hud"
 
 # Show keyboard hints beside visible HTTP/HTTPS URLs.
 [[bindings]]

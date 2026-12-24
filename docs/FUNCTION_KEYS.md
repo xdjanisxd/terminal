@@ -32,7 +32,7 @@ ESC is byte 0x1B. Spaces below separate bytes for readability; none are transmit
 | F11 | ESC [ 23 ~ | ESC [ 23 ; m ~ |
 | F12 | ESC [ 24 ~ | ESC [ 24 ; m ~ |
 
-m = 1 + Shift + 2×Alt + 4×Ctrl: Shift=2, Alt=3, Shift+Alt=4, Ctrl=5, Shift+Ctrl=6, Alt+Ctrl=7, all three=8. Alt adds no extra ESC. Cursor/keypad application modes and screen selection do not change these sequences. Configured bindings match physical keys and exact modifiers before encoding; existing modal overlays retain focus. No default F1–F12 shortcuts are added.
+m = 1 + Shift + 2×Alt + 4×Ctrl: Shift=2, Alt=3, Shift+Alt=4, Ctrl=5, Shift+Ctrl=6, Alt+Ctrl=7, all three=8. Alt adds no extra ESC. Cursor/keypad application modes and screen selection do not change these sequences. Configured bindings match physical keys and exact modifiers before encoding; existing modal overlays retain focus. `Shift+F12` toggles the Developer HUD by default. To test its PTY sequence, use an explicit binding list that omits this chord.
 
 ## Tests and validation
 
