@@ -358,6 +358,10 @@ pub(super) struct FontSystem {
 }
 
 impl FontSystem {
+    pub(super) fn glyph_cache_metrics(&self) -> (usize, usize) {
+        (self.glyph_cache.entries.len(), self.glyph_cache.capacity)
+    }
+
     /// Consuming initialization prevents changing weight under retained GPU frames.
     pub(super) fn with_bold_intensity(mut self, intensity: f32) -> Self {
         self.bold_intensity = intensity;

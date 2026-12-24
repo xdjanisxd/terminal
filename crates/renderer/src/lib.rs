@@ -147,6 +147,7 @@ impl Error for RendererInitError {}
 
 /// `wgpu` device, queue, and native surface lifecycle owned by the renderer.
 pub struct Renderer {
+    developer_hud: Option<[String; 8]>,
     title_bar: Option<TitleBar>,
     palette: Option<PalettePanel>,
     url_hints: Vec<HintLabel>,
@@ -176,6 +177,21 @@ pub struct Renderer {
 }
 
 impl Renderer {
+    /// Sets the values displayed by the non-interactive developer HUD.
+    pub fn set_developer_hud(&mut self, values: Option<[String; 8]>) {
+        self.developer_hud = values;
+    }
+
+    /// Returns the active graphics backend and glyph cache occupancy/capacity.
+    pub fn hud_metrics(&self) -> (String, usize, usize) {
+        let (entries, capacity) = self.font_system.glyph_cache_metrics();
+        (
+            format!("{:?}", self.adapter.get_info().backend),
+            entries,
+            capacity,
+        )
+    }
+
     /// Install a trusted WGSL post-processing function. None disables the effect.
     pub fn set_custom_shader(&mut self, source: Option<&str>) -> Result<(), String> {
         if self.custom_shader.as_deref() == source {
@@ -318,6 +334,7 @@ impl Renderer {
         ));
 
         let mut renderer = Self {
+            developer_hud: None,
             title_bar: None,
             palette: None,
             url_hints: Vec::new(),
@@ -814,28 +831,43 @@ impl Renderer {
                             clear_next = false;
                         }
                     }
-                    if let Some(panel) = &self.palette {
+                    if self.palette.is_some() || self.developer_hud.is_some() {
                         let scale = self.window.scale_factor();
                         let top = if self.title_bar.is_some() {
                             (TITLE_BAR_HEIGHT * scale).round() as u32
                         } else {
                             0
                         };
-                        if let Ok(metrics) = self.font_system.cell_metrics(scale, 13.0)
-                            && let Some(drawing) = palette::drawing(
-                                panel,
-                                [size.width(), size.height()],
-                                top,
-                                scale,
-                                metrics,
-                                &self.theme,
-                                if self.transparency_supported {
-                                    self.background_opacity
-                                } else {
-                                    1.0
-                                },
-                            )
+                        let viewport = [size.width(), size.height()];
+                        let drawing = if let Some(panel) = &self.palette {
+                            self.font_system
+                                .cell_metrics(scale, 13.0)
+                                .ok()
+                                .and_then(|metrics| {
+                                    palette::drawing(
+                                        panel,
+                                        viewport,
+                                        top,
+                                        scale,
+                                        metrics,
+                                        &self.theme,
+                                        if self.transparency_supported {
+                                            self.background_opacity
+                                        } else {
+                                            1.0
+                                        },
+                                    )
+                                })
+                        } else if self.url_hints.is_empty()
+                            && !show_copy_confirmation
+                            && let Some(values) = &self.developer_hud
+                            && let Ok(metrics) = self.font_system.cell_metrics(scale, 11.0)
                         {
+                            palette::hud_drawing(values, viewport, top, scale, metrics, &self.theme)
+                        } else {
+                            None
+                        };
+                        if let Some(drawing) = drawing {
                             resources.draw_pane(
                                 &self.device,
                                 &self.queue,

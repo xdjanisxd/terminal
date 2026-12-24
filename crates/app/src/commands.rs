@@ -105,6 +105,11 @@ pub const COMMANDS: &[CommandInfo] = &[
         in_palette: false,
     },
     CommandInfo {
+        command: Command::ToggleDeveloperHud,
+        name: "Toggle Developer HUD",
+        in_palette: true,
+    },
+    CommandInfo {
         command: Command::OpenTabPicker,
         name: "Tab Picker",
         in_palette: false,
