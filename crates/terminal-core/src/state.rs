@@ -1,3 +1,5 @@
+mod output;
+pub use output::CommandInput;
 use std::sync::Arc;
 use std::{error::Error, fmt};
 
@@ -191,6 +193,7 @@ pub struct TerminalState {
     shell_prompt_version: u64,
     // Absolute primary rows, in the same coordinate space as selections.
     prompt_rows: std::collections::VecDeque<usize>,
+    detection: output::Detection,
     command_output_start: Option<(usize, usize)>,
     last_command_output: Option<String>,
     targets: std::collections::HashMap<u64, String>,
@@ -310,6 +313,7 @@ impl TerminalState {
     }
 
     pub(crate) fn mark_shell_prompt(&mut self) {
+        self.cancel_detection();
         self.command_output_start = None;
         self.shell_prompt_version = self.shell_prompt_version.wrapping_add(1);
         if self.active_screen() == ScreenKind::Primary {
@@ -362,6 +366,7 @@ impl TerminalState {
 
     /// Begins capturing the output area for an OSC 133 command.
     pub(crate) fn mark_command_output_start(&mut self) {
+        self.cancel_detection();
         self.last_command_output = None;
         if self.active_screen() != ScreenKind::Primary {
             self.command_output_start = None;
@@ -383,6 +388,14 @@ impl TerminalState {
         }
         let end_row = self.selection_history_origin() + self.scrollback_len() + self.cursor().row();
         let end_column = self.cursor().column() + usize::from(self.selection_cursor_at_wrap());
+        self.capture_output((start_row, start_column), (end_row, end_column));
+    }
+
+    fn capture_output(
+        &mut self,
+        (start_row, start_column): (usize, usize),
+        (end_row, end_column): (usize, usize),
+    ) {
         if start_row < self.selection_history_origin()
             || end_row < start_row
             || (end_row == start_row && end_column < start_column)
@@ -438,9 +451,11 @@ impl TerminalState {
         self.last_command_output = Some(output);
     }
 
-    /// Text emitted by the most recently completed command, when OSC 133 markers exist.
+    /// Text emitted by the most recently completed command, when its boundaries are known.
     pub fn last_command_output(&self) -> Option<&str> {
-        self.last_command_output.as_deref()
+        self.last_command_output
+            .as_deref()
+            .filter(|_| self.detected_prompt_matches())
     }
 
     /// Starts or ends an OSC 8 span. The URI is untrusted terminal data.
@@ -513,6 +528,7 @@ impl TerminalState {
             working_directory_uri: None,
             shell_prompt_version: 0,
             prompt_rows: Default::default(),
+            detection: Default::default(),
             command_output_start: None,
             last_command_output: None,
             targets: std::collections::HashMap::new(),
@@ -940,6 +956,7 @@ impl TerminalState {
     }
 
     fn clear_selection_for_screen_change(&mut self) {
+        self.cancel_detection();
         if !self.exit_copy_mode() {
             self.clear_selection();
         }
@@ -1652,6 +1669,7 @@ impl TerminalState {
             return;
         }
         self.grapheme_anchor = None;
+        self.cancel_detection();
         // A width change reflows logical lines and invalidates physical row marks.
         if dimensions.columns() != self.dimensions().columns() {
             self.prompt_rows.clear();
@@ -1808,6 +1826,9 @@ impl TerminalState {
 
     /// Updates terminal-requested bracketed paste.
     pub fn set_bracketed_paste(&mut self, enabled: bool) {
+        if enabled != self.input_modes.bracketed_paste() {
+            self.paste_transition(enabled);
+        }
         self.input_modes.set_bracketed_paste(enabled);
     }
 
@@ -1850,6 +1871,7 @@ impl TerminalState {
     /// buffer, history, selection, tab stops, or moving the active cursor.
     /// Auto-wrap returns to the emulator's enabled startup default.
     pub fn soft_reset(&mut self) {
+        self.cancel_detection();
         self.grapheme_anchor = None;
         self.terminal_modes = TerminalModes::default();
         self.cursor_style = self.cursor_style_default;

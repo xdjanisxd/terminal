@@ -1006,9 +1006,11 @@ fn queue_terminal_input(
     bytes: Vec<u8>,
     write: impl FnOnce(Vec<u8>) -> bool,
 ) -> (bool, bool) {
+    let input = terminal_core::CommandInput::classify(&bytes);
     if bytes.is_empty() || !write(bytes) {
         return (false, false);
     }
+    terminal.record_command_input(input);
     (true, terminal.return_to_live_viewport())
 }
 
@@ -2472,6 +2474,8 @@ impl Application {
         });
         if queued {
             if self.terminal.active_screen() == ScreenKind::Primary {
+                self.terminal
+                    .record_command_input(terminal_core::CommandInput::classify(input.as_slice()));
                 self.file_hint_shell
                     .record_input(false, self.terminal.shell_prompt_version());
             }
