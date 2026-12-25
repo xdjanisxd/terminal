@@ -183,3 +183,29 @@ fn last_output_shortcut_and_palette_are_available_without_a_selection() {
     app.terminal.switch_to_alternate_screen();
     assert_eq!(app.terminal_command(y), None);
 }
+
+#[test]
+fn last_output_uses_queued_input_and_waits_for_remote_prompt() {
+    let mut app = Application::default();
+    app.parser
+        .advance(&mut app.terminal, b"\x1b]133;C\x07\x1b[?2004hhost$ ")
+        .unwrap();
+    for input in [b"ls".as_slice(), b"\r"] {
+        assert!(queue_terminal_input(&mut app.terminal, input.to_vec(), |_| true).0);
+    }
+    app.parser
+        .advance(
+            &mut app.terminal,
+            b"ls\r\n\x1b[?2004l\ra\r\nb\r\n\x1b[?2004h",
+        )
+        .unwrap();
+    app.copy_last_output(|_, _| panic!("incomplete prompt"));
+    app.parser.advance(&mut app.terminal, b"host$ ").unwrap();
+    assert!(!queue_terminal_input(&mut app.terminal, vec![b'\r'], |_| false).0);
+    let mut clipboard = String::new();
+    app.copy_last_output(|text, _| {
+        clipboard.push_str(text);
+        Ok(())
+    });
+    assert_eq!(clipboard, "a\nb");
+}

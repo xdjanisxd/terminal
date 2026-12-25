@@ -221,6 +221,8 @@ Saved Workspaces are reusable templates stored in the app's `workspaces.toml`, s
 
 ## Shell integration
 
+**Copy Last Output** can [detect output over SSH](docs/CONFIG.md#copying-output-over-ssh) without installing anything on the server.
+
 New tabs and splits inherit the focused pane's latest local OSC 7 directory when the new pane has no explicit project, tab, or workspace root. Inheritance is best effort: an unavailable, remote, invalid, or deleted directory uses the normal launch default. Explicit roots keep their existing precedence and launch errors. See [CWD inheritance](docs/CWD_INHERITANCE.md) for platform rules, limitations, and manual acceptance checks.
 
 On Windows, local PowerShell sessions keep the user's normal profile and add a session-local prompt hook that reports the current filesystem directory with OSC 7. Saved Workspaces use that report to capture pane directories. Shell titles can also appear in the app UI. On Linux, local interactive Bash and Zsh sessions add session-local OSC 7 directory and OSC 133 prompt readiness hooks. Existing user rc files, prompts, and hooks are retained; saved startup commands run once after readiness. An explicit saved pane root is applied after initialization, and a missing root produces a launch error. Fish directory reporting is not implemented.

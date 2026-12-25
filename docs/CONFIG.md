@@ -57,6 +57,20 @@ yield a transcript. Output that exceeds 256 KiB or loses its start from
 scrollback during capture is unavailable. Empty or unavailable output leaves
 the clipboard unchanged. Shell markers alone never write to the clipboard.
 
+### Copying output over SSH
+
+Connect with your usual `ssh` command, run a command and wait for the prompt
+to return. Press `Ctrl+Shift+Y` before typing the next command. Terminal sends
+no setup commands and requires no changes on the server.
+
+OSC 133 command markers take priority. For shells without markers, including
+remote Bash and Zsh, Terminal checks for bracketed paste mode switching off
+and back on around a command and the same visible single-line prompt returning.
+This is a heuristic. It also works in unintegrated local shells. Changing
+prompts, multiline commands, interactive input, alternate screens and
+multiplexers that filter these sequences can prevent detection. If the
+boundaries cannot be confirmed, Terminal leaves the clipboard unchanged.
+
 ## Custom shaders
 
 Open the palette with `Ctrl+Shift+P` and search for **Shader**. Choose **CRT**,

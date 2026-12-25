@@ -51,5 +51,7 @@ pub use screens::ScreenKind;
 pub use scrollback::MAX_SCROLLBACK_ROWS;
 pub use scrolling::VerticalScrollingMargins;
 pub use selection::CopyModeMotion;
-pub use state::{CursorMovement, EraseDirection, EraseRegion, PrintError, TerminalState};
+pub use state::{
+    CommandInput, CursorMovement, EraseDirection, EraseRegion, PrintError, TerminalState,
+};
 pub use throughput::CoreThroughputStats;
