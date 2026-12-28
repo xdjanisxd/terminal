@@ -1,6 +1,7 @@
 struct RectInput {
     @location(0) rect: vec4<f32>,
     @location(1) color: vec4<f32>,
+    @location(2) style: u32,
 };
 
 struct GlyphInput {
@@ -32,12 +33,36 @@ fn rect_vertex(input: RectInput, @builtin(vertex_index) index: u32) -> Output {
     output.position = vec4<f32>(input.rect.xy + vec2<f32>(point.x * input.rect.z, -point.y * input.rect.w), 0.0, 1.0);
     output.color = input.color;
     output.uv = point;
-    output.content = 0u;
+    output.content = input.style;
     return output;
 }
 
 @fragment
 fn rect_fragment(input: Output) -> @location(0) vec4<f32> {
+    let dy = fwidth(input.uv.y);
+    if input.content == 1u {
+        // Curly underline (undercurl): one sine period per cell column.
+        let wave_y = 0.5 + 0.30 * sin(input.uv.x * 6.28318530718);
+        let dist = abs(input.uv.y - wave_y);
+        let px = max(dy, 0.08);
+        let half_thick = max(0.16, 0.55 * px);
+        let alpha = 1.0 - smoothstep(half_thick - 0.5 * px, half_thick + 0.5 * px, dist);
+        return vec4<f32>(input.color.rgb, input.color.a * alpha);
+    }
+    if input.content == 2u {
+        // Dotted underline: four evenly spaced dots per cell column.
+        if fract(input.uv.x * 4.0) >= 0.5 {
+            discard;
+        }
+        return input.color;
+    }
+    if input.content == 3u {
+        // Dashed underline: two evenly spaced dashes per cell column.
+        if fract(input.uv.x * 2.0) >= 0.65 {
+            discard;
+        }
+        return input.color;
+    }
     return input.color;
 }
 

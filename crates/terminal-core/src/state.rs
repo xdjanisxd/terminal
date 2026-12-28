@@ -1719,6 +1719,11 @@ impl TerminalState {
         self.current_rendition.set_underline(underline);
     }
 
+    /// Sets the current underline decoration color.
+    pub fn set_underline_color(&mut self, underline_color: CellColor) {
+        self.current_rendition.set_underline_color(underline_color);
+    }
+
     /// Sets whether current output uses inverse video.
     pub fn set_inverse_video(&mut self, inverse: InverseVideo) {
         self.current_rendition.set_inverse(inverse);

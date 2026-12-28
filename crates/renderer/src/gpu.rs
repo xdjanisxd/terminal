@@ -21,11 +21,27 @@ const GRAPHICS_CACHE_LIMIT: usize = 16 * 1024 * 1024;
 #[path = "gpu_bench.rs"]
 mod benchmarks;
 
+const RECT_STYLE_SOLID: u32 = 0;
+const RECT_STYLE_CURLY: u32 = 1;
+const RECT_STYLE_DOTTED: u32 = 2;
+const RECT_STYLE_DASHED: u32 = 3;
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct RectInstance {
     rect: [f32; 4],
     color: [f32; 4],
+    style: u32,
+}
+
+impl RectInstance {
+    fn solid(rect: [f32; 4], color: [f32; 4]) -> Self {
+        Self {
+            rect,
+            color,
+            style: RECT_STYLE_SOLID,
+        }
+    }
 }
 
 #[repr(C)]
@@ -952,16 +968,16 @@ impl DrawResources {
         if transparent {
             for cell in &data.cells {
                 if cell.background != data.surface_background {
-                    self.rectangles.push(RectInstance {
-                        rect: to_clip_rect(
+                    self.rectangles.push(RectInstance::solid(
+                        to_clip_rect(
                             pane[0] as f32 + cell.column as f32 * cell_width,
                             content_y + cell.row as f32 * cell_height,
                             cell.width as f32 * cell_width,
                             cell_height,
                             frame.surface_size,
                         ),
-                        color: cell.background.0,
-                    });
+                        cell.background.0,
+                    ));
                     background_count += 1;
                 }
             }
@@ -972,45 +988,107 @@ impl DrawResources {
             let y = content_y + pane_draw.text_offset[1] + cell.row as f32 * cell_height;
             let width = cell.width as f32 * cell_width;
             if !transparent && cell.background != data.surface_background {
-                self.rectangles.push(RectInstance {
-                    rect: to_clip_rect(x, y, width, cell_height, frame.surface_size),
-                    color: cell.background.0,
-                });
+                self.rectangles.push(RectInstance::solid(
+                    to_clip_rect(x, y, width, cell_height, frame.surface_size),
+                    cell.background.0,
+                ));
                 background_count += 1;
             }
             if cell.concealed {
                 continue;
             }
             if cell.strikethrough {
-                self.rectangles.push(RectInstance {
-                    rect: to_clip_rect(
+                self.rectangles.push(RectInstance::solid(
+                    to_clip_rect(
                         x,
                         y + (frame.cell_metrics.baseline() as f32 * 0.6).round(),
                         width,
                         1.0,
                         frame.surface_size,
                     ),
-                    color: cell.foreground.0,
-                });
+                    cell.foreground.0,
+                ));
             }
-            if cell.underline {
-                self.rectangles.push(RectInstance {
-                    rect: to_clip_rect(x, y + cell_height - 1.0, width, 1.0, frame.surface_size),
-                    color: cell.foreground.0,
-                });
+            match cell.underline {
+                terminal_core::UnderlineStyle::Disabled => {}
+                terminal_core::UnderlineStyle::Enabled => {
+                    self.rectangles.push(RectInstance::solid(
+                        to_clip_rect(x, y + cell_height - 1.0, width, 1.0, frame.surface_size),
+                        cell.underline_color.0,
+                    ));
+                }
+                terminal_core::UnderlineStyle::Double => {
+                    let bottom_y = y + cell_height - 1.0;
+                    let top_y = (y + cell_height - 3.0).max(y);
+                    self.rectangles.push(RectInstance::solid(
+                        to_clip_rect(x, bottom_y, width, 1.0, frame.surface_size),
+                        cell.underline_color.0,
+                    ));
+                    self.rectangles.push(RectInstance::solid(
+                        to_clip_rect(x, top_y, width, 1.0, frame.surface_size),
+                        cell.underline_color.0,
+                    ));
+                }
+                terminal_core::UnderlineStyle::Curly => {
+                    let curl_height = (cell_height * 0.22).clamp(3.0, 6.0).min(cell_height);
+                    let curl_y = y + cell_height - curl_height;
+                    for col_offset in 0..cell.width {
+                        self.rectangles.push(RectInstance {
+                            rect: to_clip_rect(
+                                x + col_offset as f32 * cell_width,
+                                curl_y,
+                                cell_width,
+                                curl_height,
+                                frame.surface_size,
+                            ),
+                            color: cell.underline_color.0,
+                            style: RECT_STYLE_CURLY,
+                        });
+                    }
+                }
+                terminal_core::UnderlineStyle::Dotted => {
+                    for col_offset in 0..cell.width {
+                        self.rectangles.push(RectInstance {
+                            rect: to_clip_rect(
+                                x + col_offset as f32 * cell_width,
+                                y + cell_height - 1.0,
+                                cell_width,
+                                1.0,
+                                frame.surface_size,
+                            ),
+                            color: cell.underline_color.0,
+                            style: RECT_STYLE_DOTTED,
+                        });
+                    }
+                }
+                terminal_core::UnderlineStyle::Dashed => {
+                    for col_offset in 0..cell.width {
+                        self.rectangles.push(RectInstance {
+                            rect: to_clip_rect(
+                                x + col_offset as f32 * cell_width,
+                                y + cell_height - 1.0,
+                                cell_width,
+                                1.0,
+                                frame.surface_size,
+                            ),
+                            color: cell.underline_color.0,
+                            style: RECT_STYLE_DASHED,
+                        });
+                    }
+                }
             }
         }
         for (rect, color) in pane_draw.rectangles {
-            self.rectangles.push(RectInstance {
-                rect: to_clip_rect(
+            self.rectangles.push(RectInstance::solid(
+                to_clip_rect(
                     pane[0] as f32 + rect[0],
                     pane[1] as f32 + rect[1],
                     rect[2],
                     rect[3],
                     frame.surface_size,
                 ),
-                color: color.0,
-            });
+                color.0,
+            ));
         }
         let mut overlays = Vec::with_capacity(3);
         if let Some(cursor) = data.cursor {
@@ -1026,16 +1104,16 @@ impl DrawResources {
                     (cell_height * 0.1).max(1.0),
                 ),
             };
-            overlays.push(RectInstance {
-                rect: to_clip_rect(
+            overlays.push(RectInstance::solid(
+                to_clip_rect(
                     pane[0] as f32 + (cursor.column as f32 + data.cursor_shift[0]) * cell_width + x,
                     pane[1] as f32 + (cursor.row as f32 + data.cursor_shift[1]) * cell_height + y,
                     width,
                     height,
                     frame.surface_size,
                 ),
-                color: data.cursor_color.0,
-            });
+                data.cursor_color.0,
+            ));
         }
         if let Some(scrollbar) = data.scrollbar
             && let Some(geometry) = scrollbar_geometry(
@@ -1044,34 +1122,34 @@ impl DrawResources {
                 cell_height,
             )
         {
-            overlays.push(RectInstance {
-                rect: to_clip_rect(
+            overlays.push(RectInstance::solid(
+                to_clip_rect(
                     pane[0] as f32 + geometry.track[0],
                     pane[1] as f32 + geometry.track[1],
                     geometry.track[2],
                     geometry.track[3],
                     frame.surface_size,
                 ),
-                color: if data.scrollbar_hover.is_some() {
+                if data.scrollbar_hover.is_some() {
                     frame.ui.scrollbar_track_hover.0
                 } else {
                     frame.ui.scrollbar_track.0
                 },
-            });
-            overlays.push(RectInstance {
-                rect: to_clip_rect(
+            ));
+            overlays.push(RectInstance::solid(
+                to_clip_rect(
                     pane[0] as f32 + geometry.thumb[0],
                     pane[1] as f32 + geometry.thumb[1],
                     geometry.thumb[2],
                     geometry.thumb[3],
                     frame.surface_size,
                 ),
-                color: if data.scrollbar_hover == Some(ScrollbarHit::Thumb) {
+                if data.scrollbar_hover == Some(ScrollbarHit::Thumb) {
                     frame.ui.scrollbar_thumb_hover.0
                 } else {
                     frame.ui.scrollbar_thumb.0
                 },
-            });
+            ));
             for marker in data
                 .search_markers
                 .iter()
@@ -1079,20 +1157,20 @@ impl DrawResources {
                 .chain(data.search_markers.iter().filter(|marker| marker.active))
             {
                 let y = geometry.marker_y(marker.row, scrollbar.visible_rows);
-                overlays.push(RectInstance {
-                    rect: to_clip_rect(
+                overlays.push(RectInstance::solid(
+                    to_clip_rect(
                         pane[0] as f32 + geometry.track[0],
                         pane[1] as f32 + y - 1.0,
                         geometry.track[2],
                         2.0,
                         frame.surface_size,
                     ),
-                    color: if marker.active {
+                    if marker.active {
                         frame.ui.search_active_marker.0
                     } else {
                         frame.ui.search_marker.0
                     },
-                });
+                ));
             }
         }
         if (pane_draw.focused_border || data.copy_mode_border) && pane[2] > 1 && pane[3] > 1 {
@@ -1129,10 +1207,8 @@ impl DrawResources {
                     pane[3] as f32,
                 ],
             ] {
-                let instance = RectInstance {
-                    rect: to_clip_rect_from_pixels(rect, frame.surface_size),
-                    color,
-                };
+                let instance =
+                    RectInstance::solid(to_clip_rect_from_pixels(rect, frame.surface_size), color);
                 if data.copy_mode_border {
                     self.rectangles.push(instance);
                 } else {
@@ -1623,8 +1699,8 @@ fn instance_buffer_requires_allocation(current_capacity: Option<usize>, required
 }
 
 fn rect_layout() -> wgpu::VertexBufferLayout<'static> {
-    const ATTRIBUTES: [wgpu::VertexAttribute; 2] =
-        wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
+    const ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+        wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Uint32];
     wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<RectInstance>() as u64,
         step_mode: wgpu::VertexStepMode::Instance,
@@ -2136,7 +2212,11 @@ mod tests {
                     // Four styles make 376 atlas keys using portable ASCII.
                     cell.bold = cell.row & 1 != 0;
                     cell.italic = cell.row & 2 != 0;
-                    cell.underline = cell.column % 7 == 0;
+                    cell.underline = if cell.column % 7 == 0 {
+                        UnderlineStyle::Enabled
+                    } else {
+                        UnderlineStyle::Disabled
+                    };
                     cell.strikethrough = cell.column % 11 == 0;
                     if cell.column % 5 == 0 {
                         cell.background = crate::Rgba([0.2, 0.3, 0.4, opacity]);

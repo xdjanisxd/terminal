@@ -69,7 +69,8 @@ fn invalid_colon_groups_are_atomic_and_do_not_consume_following_attributes() {
         "38:2:1:2:3:4",
         "48:5:256",
         "38:7:1:9",
-        "4:3",
+        "4:6",
+        "58:5:256",
     ] {
         let mut state = state();
         feed(&mut state, format!("\x1b[32;44;{group};3m").as_bytes());
@@ -290,7 +291,7 @@ fn malformed_mode_reset_and_save_forms_do_not_change_state() {
 }
 
 #[test]
-fn deferred_underline_colors_consume_payload_without_changing_text_styles() {
+fn underline_colors_consume_payload_without_changing_text_styles() {
     let mut state = state();
     feed(&mut state, b"\x1b[58;2;1;8;9;3m");
     assert_eq!(state.current_rendition().intensity(), TextIntensity::Normal);
@@ -300,10 +301,116 @@ fn deferred_underline_colors_consume_payload_without_changing_text_styles() {
         state.current_rendition().italic(),
         terminal_core::ItalicStyle::Italic
     );
+    assert_eq!(
+        state.current_rendition().underline_color(),
+        CellColor::Rgb {
+            red: 1,
+            green: 8,
+            blue: 9,
+        }
+    );
     feed(&mut state, b"\x1b[58;5;4m");
     assert_eq!(
         state.current_rendition().underline(),
         UnderlineStyle::Disabled
+    );
+    assert_eq!(
+        state.current_rendition().underline_color(),
+        CellColor::Indexed(4)
+    );
+    feed(&mut state, b"\x1b[59m");
+    assert_eq!(
+        state.current_rendition().underline_color(),
+        CellColor::Default
+    );
+}
+
+#[test]
+fn extended_underline_styles_and_colors_parse_save_and_reset() {
+    #[cfg(target_arch = "x86_64")]
+    assert_eq!(std::mem::size_of::<terminal_core::Cell>(), 72);
+
+    let mut state = state();
+    for (seq, expected) in [
+        (&b"\x1b[4:1m"[..], UnderlineStyle::Enabled),
+        (&b"\x1b[4:2m"[..], UnderlineStyle::Double),
+        (&b"\x1b[4:3m"[..], UnderlineStyle::Curly),
+        (&b"\x1b[4:4m"[..], UnderlineStyle::Dotted),
+        (&b"\x1b[4:5m"[..], UnderlineStyle::Dashed),
+        (&b"\x1b[4:0m"[..], UnderlineStyle::Disabled),
+    ] {
+        feed(&mut state, seq);
+        assert_eq!(state.current_rendition().underline(), expected);
+    }
+
+    // Unsupported subparameter preserves existing style.
+    feed(&mut state, b"\x1b[4:3m\x1b[4:6m\x1b[4:99m");
+    assert_eq!(state.current_rendition().underline(), UnderlineStyle::Curly);
+
+    // Colon forms for SGR 58 (indexed, RGB without and with empty colorspace).
+    feed(&mut state, b"\x1b[58:5:196m");
+    assert_eq!(
+        state.current_rendition().underline_color(),
+        CellColor::Indexed(196)
+    );
+    feed(&mut state, b"\x1b[58:2:11:22:33m");
+    assert_eq!(
+        state.current_rendition().underline_color(),
+        CellColor::Rgb {
+            red: 11,
+            green: 22,
+            blue: 33,
+        }
+    );
+    feed(&mut state, b"\x1b[58:2::44:55:66m");
+    assert_eq!(
+        state.current_rendition().underline_color(),
+        CellColor::Rgb {
+            red: 44,
+            green: 55,
+            blue: 66,
+        }
+    );
+
+    // DECSC / DECRC save and restore underline style and underline color.
+    feed(&mut state, b"\x1b7\x1b[0m");
+    assert_eq!(
+        state.current_rendition().underline(),
+        UnderlineStyle::Disabled
+    );
+    assert_eq!(
+        state.current_rendition().underline_color(),
+        CellColor::Default
+    );
+    feed(&mut state, b"\x1b8");
+    assert_eq!(state.current_rendition().underline(), UnderlineStyle::Curly);
+    assert_eq!(
+        state.current_rendition().underline_color(),
+        CellColor::Rgb {
+            red: 44,
+            green: 55,
+            blue: 66,
+        }
+    );
+
+    // SGR 24 disables underline without clearing underline color; SGR 0 clears both.
+    feed(&mut state, b"\x1b[24m");
+    assert_eq!(
+        state.current_rendition().underline(),
+        UnderlineStyle::Disabled
+    );
+    assert_eq!(
+        state.current_rendition().underline_color(),
+        CellColor::Rgb {
+            red: 44,
+            green: 55,
+            blue: 66,
+        }
+    );
+    feed(&mut state, b"\x1b[0m");
+    assert_eq!(
+        state.current_rendition().underline_color(),
+        CellColor::Default
     );
 }
 

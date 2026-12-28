@@ -51,7 +51,7 @@ const CLEAR_ALL_TAB_STOPS: u16 = 3;
 enum ExtendedColorChannel {
     Foreground,
     Background,
-    Ignored,
+    Underline,
 }
 
 enum ColorQuery {
@@ -912,7 +912,10 @@ impl<'a> SemanticPerformer<'a> {
                 38 => {
                     self.dispatch_extended_color(&mut parameters, ExtendedColorChannel::Foreground)
                 }
-                58 => self.dispatch_extended_color(&mut parameters, ExtendedColorChannel::Ignored),
+                58 => {
+                    self.dispatch_extended_color(&mut parameters, ExtendedColorChannel::Underline)
+                }
+                59 => self.terminal.set_underline_color(CellColor::Default),
                 39 => self.terminal.set_foreground_color(CellColor::Default),
                 code @ 40..=47 => self
                     .terminal
@@ -937,12 +940,18 @@ impl<'a> SemanticPerformer<'a> {
         let (channel, payload) = match values {
             [38, payload @ ..] => (ExtendedColorChannel::Foreground, payload),
             [48, payload @ ..] => (ExtendedColorChannel::Background, payload),
-            [4, style @ 0..=1] => {
-                self.terminal.set_underline_style(if *style == 0 {
-                    UnderlineStyle::Disabled
-                } else {
-                    UnderlineStyle::Enabled
-                });
+            [58, payload @ ..] => (ExtendedColorChannel::Underline, payload),
+            [4, style] => {
+                let underline = match *style {
+                    0 => UnderlineStyle::Disabled,
+                    1 => UnderlineStyle::Enabled,
+                    2 => UnderlineStyle::Double,
+                    3 => UnderlineStyle::Curly,
+                    4 => UnderlineStyle::Dotted,
+                    5 => UnderlineStyle::Dashed,
+                    _ => return,
+                };
+                self.terminal.set_underline_style(underline);
                 return;
             }
             _ => return,
@@ -965,7 +974,7 @@ impl<'a> SemanticPerformer<'a> {
             match channel {
                 ExtendedColorChannel::Foreground => self.terminal.set_foreground_color(color),
                 ExtendedColorChannel::Background => self.terminal.set_background_color(color),
-                ExtendedColorChannel::Ignored => {}
+                ExtendedColorChannel::Underline => self.terminal.set_underline_color(color),
             }
         }
     }
@@ -1002,7 +1011,9 @@ impl<'a> SemanticPerformer<'a> {
                     ExtendedColorChannel::Background => self
                         .terminal
                         .set_background_color(CellColor::Indexed(index)),
-                    ExtendedColorChannel::Ignored => {}
+                    ExtendedColorChannel::Underline => {
+                        self.terminal.set_underline_color(CellColor::Indexed(index))
+                    }
                 }
             }
             2 => {
@@ -1035,7 +1046,7 @@ impl<'a> SemanticPerformer<'a> {
                 match channel {
                     ExtendedColorChannel::Foreground => self.terminal.set_foreground_color(color),
                     ExtendedColorChannel::Background => self.terminal.set_background_color(color),
-                    ExtendedColorChannel::Ignored => {}
+                    ExtendedColorChannel::Underline => self.terminal.set_underline_color(color),
                 }
             }
             // An unknown selector has no defined payload length. Ignore the

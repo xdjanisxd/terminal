@@ -17,6 +17,7 @@ fn compatible(a: &RenderCell, b: &RenderCell) -> bool {
         && a.bold == b.bold
         && a.italic == b.italic
         && a.underline == b.underline
+        && a.underline_color == b.underline_color
         && a.strikethrough == b.strikethrough
 }
 
@@ -70,5 +71,20 @@ mod tests {
         assert_eq!(runs, ["!==", "->", "=", ">", "<=", "r", "e", "a", "l"]);
         assert_eq!(data.cells[0].width, 3);
         assert_eq!(state.viewport_cell(0, 1).unwrap().character(), '=');
+    }
+
+    #[test]
+    fn operators_do_not_merge_across_underline_styles_or_colors() {
+        let mut state = TerminalState::new(TerminalDimensions::new(16, 1).unwrap());
+        TerminalParser::new()
+            .advance(
+                &mut state,
+                b"\x1b[4:3;58:2::255:0:0m=> \x1b[4:3;58:2::255:0:0m=\x1b[58:2::0:255:0m> \x1b[4:2m=\x1b[4:3m>",
+            )
+            .unwrap();
+        let mut data = TerminalRenderData::from_terminal(&state);
+        group(&mut data.cells);
+        let runs: Vec<_> = data.cells.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(runs, ["=>", " ", "=", ">", " ", "=", ">"]);
     }
 }

@@ -28,12 +28,50 @@ pub enum ItalicStyle {
     Italic,
 }
 
-/// Selects whether a cell is underlined.
+/// Selects the underline decoration style for a cell.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum UnderlineStyle {
     #[default]
     Disabled,
+    /// Single straight underline (`SGR 4` or `SGR 4:1`).
     Enabled,
+    /// Double straight underline (`SGR 4:2`).
+    Double,
+    /// Curly underline / undercurl (`SGR 4:3`).
+    Curly,
+    /// Dotted underline (`SGR 4:4`).
+    Dotted,
+    /// Dashed underline (`SGR 4:5`).
+    Dashed,
+}
+
+impl UnderlineStyle {
+    /// Returns `true` when any visible underline style is active.
+    pub const fn is_enabled(self) -> bool {
+        !matches!(self, Self::Disabled)
+    }
+
+    const fn to_bits(self) -> u16 {
+        match self {
+            Self::Disabled => 0,
+            Self::Enabled => 1,
+            Self::Double => 2,
+            Self::Curly => 3,
+            Self::Dotted => 4,
+            Self::Dashed => 5,
+        }
+    }
+
+    const fn from_bits(bits: u16) -> Self {
+        match bits {
+            1 => Self::Enabled,
+            2 => Self::Double,
+            3 => Self::Curly,
+            4 => Self::Dotted,
+            5 => Self::Dashed,
+            _ => Self::Disabled,
+        }
+    }
 }
 
 /// Selects whether foreground and background are presented inversely.
@@ -44,17 +82,37 @@ pub enum InverseVideo {
     Enabled,
 }
 
+const INTENSITY_MASK: u16 = 0b11;
+const ITALIC_BIT: u16 = 1 << 2;
+const UNDERLINE_SHIFT: u32 = 3;
+const UNDERLINE_MASK: u16 = 0b111 << UNDERLINE_SHIFT;
+const INVERSE_BIT: u16 = 1 << 6;
+const CONCEALED_BIT: u16 = 1 << 7;
+const STRIKETHROUGH_BIT: u16 = 1 << 8;
+
 /// Presentation attributes stored with a cell or held as current rendition.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub struct CellAttributes {
     foreground: CellColor,
     background: CellColor,
-    intensity: TextIntensity,
-    italic: ItalicStyle,
-    underline: UnderlineStyle,
-    inverse: InverseVideo,
-    concealed: bool,
-    strikethrough: bool,
+    underline_color: CellColor,
+    flags: u16,
+}
+
+impl std::fmt::Debug for CellAttributes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CellAttributes")
+            .field("foreground", &self.foreground)
+            .field("background", &self.background)
+            .field("underline_color", &self.underline_color)
+            .field("intensity", &self.intensity())
+            .field("italic", &self.italic())
+            .field("underline", &self.underline())
+            .field("inverse", &self.inverse())
+            .field("concealed", &self.concealed())
+            .field("strikethrough", &self.strikethrough())
+            .finish()
+    }
 }
 
 impl CellAttributes {
@@ -63,12 +121,8 @@ impl CellAttributes {
         Self {
             foreground,
             background,
-            intensity: TextIntensity::Normal,
-            italic: ItalicStyle::Upright,
-            underline: UnderlineStyle::Disabled,
-            inverse: InverseVideo::Disabled,
-            concealed: false,
-            strikethrough: false,
+            underline_color: CellColor::Default,
+            flags: 0,
         }
     }
 
@@ -80,36 +134,60 @@ impl CellAttributes {
         self.background
     }
 
+    pub const fn underline_color(self) -> CellColor {
+        self.underline_color
+    }
+
     pub const fn intensity(self) -> TextIntensity {
-        self.intensity
+        match self.flags & INTENSITY_MASK {
+            1 => TextIntensity::Bold,
+            2 => TextIntensity::Faint,
+            _ => TextIntensity::Normal,
+        }
     }
 
     pub const fn italic(self) -> ItalicStyle {
-        self.italic
+        if self.flags & ITALIC_BIT != 0 {
+            ItalicStyle::Italic
+        } else {
+            ItalicStyle::Upright
+        }
     }
 
     pub const fn underline(self) -> UnderlineStyle {
-        self.underline
+        UnderlineStyle::from_bits((self.flags & UNDERLINE_MASK) >> UNDERLINE_SHIFT)
     }
 
     pub const fn inverse(self) -> InverseVideo {
-        self.inverse
+        if self.flags & INVERSE_BIT != 0 {
+            InverseVideo::Enabled
+        } else {
+            InverseVideo::Disabled
+        }
     }
 
     pub const fn concealed(self) -> bool {
-        self.concealed
+        self.flags & CONCEALED_BIT != 0
     }
 
     pub const fn strikethrough(self) -> bool {
-        self.strikethrough
+        self.flags & STRIKETHROUGH_BIT != 0
     }
 
     pub(crate) fn set_concealed(&mut self, concealed: bool) {
-        self.concealed = concealed;
+        if concealed {
+            self.flags |= CONCEALED_BIT;
+        } else {
+            self.flags &= !CONCEALED_BIT;
+        }
     }
 
     pub(crate) fn set_strikethrough(&mut self, strikethrough: bool) {
-        self.strikethrough = strikethrough;
+        if strikethrough {
+            self.flags |= STRIKETHROUGH_BIT;
+        } else {
+            self.flags &= !STRIKETHROUGH_BIT;
+        }
     }
 
     pub(crate) fn set_foreground(&mut self, foreground: CellColor) {
@@ -120,20 +198,35 @@ impl CellAttributes {
         self.background = background;
     }
 
+    pub(crate) fn set_underline_color(&mut self, underline_color: CellColor) {
+        self.underline_color = underline_color;
+    }
+
     pub(crate) fn set_intensity(&mut self, intensity: TextIntensity) {
-        self.intensity = intensity;
+        let bits = match intensity {
+            TextIntensity::Normal => 0,
+            TextIntensity::Bold => 1,
+            TextIntensity::Faint => 2,
+        };
+        self.flags = (self.flags & !INTENSITY_MASK) | bits;
     }
 
     pub(crate) fn set_italic(&mut self, italic: ItalicStyle) {
-        self.italic = italic;
+        match italic {
+            ItalicStyle::Italic => self.flags |= ITALIC_BIT,
+            ItalicStyle::Upright => self.flags &= !ITALIC_BIT,
+        }
     }
 
     pub(crate) fn set_underline(&mut self, underline: UnderlineStyle) {
-        self.underline = underline;
+        self.flags = (self.flags & !UNDERLINE_MASK) | (underline.to_bits() << UNDERLINE_SHIFT);
     }
 
     pub(crate) fn set_inverse(&mut self, inverse: InverseVideo) {
-        self.inverse = inverse;
+        match inverse {
+            InverseVideo::Enabled => self.flags |= INVERSE_BIT,
+            InverseVideo::Disabled => self.flags &= !INVERSE_BIT,
+        }
     }
 }
 

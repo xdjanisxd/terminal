@@ -13,6 +13,7 @@ Terminal already provides GPU rendering, tabs, nested split panes, saved workspa
 - Programming ligatures are on by default in compatible fonts.
 - Copy Last Output uses shell output markers. Custom WGSL shaders and CRT, scanlines and glow presets are available.
 - Previous and next prompt navigation uses OSC 133;A shell markers.
+- Extended underline styles (`4:2` double, `4:3` curly/undercurl, `4:4` dotted, `4:5` dashed) and underline colors (`SGR 58`/`59`) are supported.
 
 See [configuration](CONFIG.md) for scope, settings, and shortcuts.
 

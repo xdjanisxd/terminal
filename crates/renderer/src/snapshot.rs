@@ -104,7 +104,8 @@ pub struct RenderCell {
     pub text: RenderText,
     pub foreground: Rgba,
     pub background: Rgba,
-    pub underline: bool,
+    pub underline: UnderlineStyle,
+    pub underline_color: Rgba,
     pub bold: bool,
     pub italic: bool,
     pub concealed: bool,
@@ -283,11 +284,16 @@ impl TerminalRenderData {
                     foreground = theme.selection_foreground;
                     background = theme.selection_background;
                 }
-                let underline = attributes.underline() == UnderlineStyle::Enabled;
+                let underline = attributes.underline();
+                let underline_color = if attributes.underline_color() == CellColor::Default {
+                    foreground
+                } else {
+                    color(attributes.underline_color(), foreground, theme)
+                };
                 if matches!(cell.character(), ' ' | '\0')
                     && cell.grapheme_tail().is_empty()
                     && background == surface_background
-                    && !underline
+                    && !underline.is_enabled()
                     && !attributes.strikethrough()
                 {
                     continue;
@@ -309,6 +315,7 @@ impl TerminalRenderData {
                     foreground,
                     background,
                     underline,
+                    underline_color,
                     bold: attributes.intensity() == TextIntensity::Bold,
                     italic: attributes.italic() == ItalicStyle::Italic,
                     concealed: attributes.concealed(),
@@ -413,7 +420,8 @@ impl TerminalRenderData {
                         foreground
                     },
                     background,
-                    underline: false,
+                    underline: UnderlineStyle::Disabled,
+                    underline_color: foreground,
                     bold: false,
                     italic: false,
                     concealed: false,
@@ -511,7 +519,7 @@ mod tests {
         let dim = &data.cells[1];
         assert_eq!(dim.width, 2);
         assert_eq!(dim.text.as_str(), "界\u{301}");
-        assert!(dim.italic && dim.underline && dim.strikethrough);
+        assert!(dim.italic && dim.underline == UnderlineStyle::Enabled && dim.strikethrough);
         assert!(!dim.bold);
         for index in 0..3 {
             assert!((dim.foreground.0[index] - plain.foreground.0[index] * 0.66).abs() < 0.0001);
@@ -527,7 +535,12 @@ mod tests {
         assert!(data.cells[3].concealed);
         assert_eq!(data.cells[3].text.as_str(), "H");
         let reset = &data.cells[4];
-        assert!(!reset.italic && !reset.concealed && !reset.strikethrough && !reset.underline);
+        assert!(
+            !reset.italic
+                && !reset.concealed
+                && !reset.strikethrough
+                && !reset.underline.is_enabled()
+        );
         assert_eq!(reset.foreground, theme.foreground);
         state.begin_selection(0, 1);
         state.extend_selection(0, 4);
@@ -1139,9 +1152,45 @@ mod tests {
         state.print_character('A').unwrap();
 
         let cell = &TerminalRenderData::from_terminal(&state).cells[0];
-        assert!(cell.underline);
+        assert_eq!(cell.underline, UnderlineStyle::Enabled);
+        assert_eq!(cell.underline_color, indexed_color(4));
         assert_eq!(cell.foreground, indexed_color(4));
         assert_eq!(cell.background, indexed_color(1));
+    }
+
+    #[test]
+    fn projects_extended_underline_styles_and_colors() {
+        let mut state = TerminalState::new(TerminalDimensions::new(8, 1).unwrap());
+        let mut parser = terminal_core::TerminalParser::new();
+        parser
+            .advance(
+                &mut state,
+                b"\x1b[4:2mA\x1b[4:3;58:2::255:0:128mB\x1b[4:4;58;5;10mC\x1b[4:5;59mD\x1b[4:3m ",
+            )
+            .unwrap();
+
+        let theme = RenderTheme::default();
+        let data = TerminalRenderData::from_terminal_with_theme(&state, &theme);
+        assert_eq!(data.cells.len(), 5);
+
+        assert_eq!(data.cells[0].underline, UnderlineStyle::Double);
+        assert_eq!(data.cells[0].underline_color, theme.foreground);
+
+        assert_eq!(data.cells[1].underline, UnderlineStyle::Curly);
+        assert_eq!(
+            data.cells[1].underline_color,
+            Rgba([1.0, 0.0, 128.0 / 255.0, 1.0])
+        );
+
+        assert_eq!(data.cells[2].underline, UnderlineStyle::Dotted);
+        assert_eq!(data.cells[2].underline_color, theme.ansi[10]);
+
+        assert_eq!(data.cells[3].underline, UnderlineStyle::Dashed);
+        assert_eq!(data.cells[3].underline_color, theme.foreground);
+
+        // Blank cell with curly underline must not be skipped.
+        assert_eq!(data.cells[4].character, ' ');
+        assert_eq!(data.cells[4].underline, UnderlineStyle::Curly);
     }
 
     #[test]
@@ -1189,7 +1238,7 @@ mod opacity_tests {
                     for cell in &data.cells {
                         assert_eq!(cell.background, Rgba([channel, channel, channel, alpha]));
                         assert_eq!(cell.foreground, theme.foreground);
-                        assert!(!cell.bold && !cell.underline);
+                        assert!(!cell.bold && !cell.underline.is_enabled());
                     }
                 }
             }
