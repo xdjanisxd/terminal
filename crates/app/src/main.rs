@@ -4806,6 +4806,7 @@ fn copy_mode_motion(key: &Key, modifiers: ModifiersState) -> Option<CopyModeMoti
             "l" => Some(CopyModeMotion::Right),
             "0" => Some(CopyModeMotion::RowStart),
             "w" => Some(CopyModeMotion::NextWord),
+            "b" => Some(CopyModeMotion::PreviousWord),
             "d" => Some(CopyModeMotion::PageDown),
             "u" => Some(CopyModeMotion::PageUp),
             _ => None,

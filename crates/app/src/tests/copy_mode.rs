@@ -59,6 +59,10 @@ fn copy_mode_accepts_logical_row_end_with_altgr() {
     );
     assert_eq!(copy_mode_motion(&Key::Character("w".into()), altgr), None);
     assert_eq!(
+        copy_mode_motion(&Key::Character("b".into()), ModifiersState::empty()),
+        Some(CopyModeMotion::PreviousWord)
+    );
+    assert_eq!(
         copy_mode_motion(&Key::Character("f".into()), ModifiersState::CONTROL),
         None
     );

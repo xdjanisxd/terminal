@@ -11,6 +11,7 @@ pub enum CopyModeMotion {
     RowStart,
     RowEnd,
     NextWord,
+    PreviousWord,
     PageDown,
     PageUp,
 }
@@ -130,6 +131,7 @@ impl TerminalState {
                 ..focus
             },
             CopyModeMotion::NextWord => self.copy_mode_next_word(focus),
+            CopyModeMotion::PreviousWord => self.copy_mode_previous_word(focus),
         };
         let next = self.normalize_copy_mode_point(next);
         if next == focus {
@@ -240,5 +242,64 @@ impl TerminalState {
             start = 0;
         }
         focus
+    }
+
+    fn copy_mode_previous_word(&self, focus: SelectionPoint) -> SelectionPoint {
+        let class_at = |point: SelectionPoint| self.word_class(point.row, point.column);
+        let mut point = focus;
+        let current_class = class_at(focus);
+
+        // From inside a run, move to its beginning. From its beginning,
+        // continue to the preceding run, as Vim's b motion does.
+        if current_class != 0
+            && self
+                .copy_mode_previous_point(point)
+                .is_some_and(|previous| class_at(previous) == current_class)
+        {
+            while let Some(previous) = self.copy_mode_previous_point(point) {
+                if class_at(previous) != current_class {
+                    break;
+                }
+                point = previous;
+            }
+            return point;
+        }
+
+        let mut target_class = 0;
+        while let Some(previous) = self.copy_mode_previous_point(point) {
+            point = previous;
+            let class = class_at(point);
+            if class != 0 {
+                target_class = class;
+                break;
+            }
+        }
+        if target_class == 0 {
+            return focus;
+        }
+        while let Some(previous) = self.copy_mode_previous_point(point) {
+            if class_at(previous) != target_class {
+                break;
+            }
+            point = previous;
+        }
+        point
+    }
+
+    fn copy_mode_previous_point(&self, point: SelectionPoint) -> Option<SelectionPoint> {
+        if point.column > 0 {
+            Some(SelectionPoint {
+                column: point.column - 1,
+                ..point
+            })
+        } else if point.row > self.selection_history_origin() {
+            let row = point.row - 1;
+            Some(SelectionPoint {
+                row,
+                column: self.copy_mode_row_end(row),
+            })
+        } else {
+            None
+        }
     }
 }

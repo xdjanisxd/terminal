@@ -126,6 +126,16 @@ fn row_boundaries_and_word_motions_use_text_runs() {
 }
 
 #[test]
+fn previous_word_motion_moves_to_previous_word_start() {
+    let mut state = terminal(12, 2, "abc!ef ghi");
+    state.set_cursor_position(0, 4).unwrap();
+    state.enter_copy_mode();
+
+    assert!(state.move_copy_mode(CopyModeMotion::PreviousWord));
+    assert_eq!(state.copy_mode_cursor(), Some((0, 3)));
+}
+
+#[test]
 fn output_reflow_and_eviction_keep_the_cursor_on_retained_rows() {
     let mut terminal = terminal(6, 2, "alpha\r\nbeta");
     terminal.set_cursor_position(0, 1).unwrap();
