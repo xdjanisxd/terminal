@@ -12,7 +12,7 @@ The Linux package jobs are native Ubuntu builds. The Release workflow installs P
 
 The Linux binaries target GNU libc and are dynamically linked. Users need a compatible GNU libc system plus graphics, window-system, and font support. A successful runner smoke test does not establish compatibility with older distributions or every desktop environment. The tested build's observed ABI floor and environment are recorded in the Linux readiness and sign-off reports.
 
-The workspace package version for this release is `0.3.0`. The executable reports it with `terminal --version` or `terminal -V`. Published asset names remain target-stable; local artifacts use `terminal-linux-x86_64.tar.gz` and `terminal-linux-aarch64.tar.gz`.
+The workspace package version for this release is `0.3.0`. The executable reports it with `terminal --version` or `terminal -V`. Published asset names remain target-stable; local artifacts use `terminal-linux-x86_64.tar.gz` and `terminal-linux-aarch64.tar.gz`. Release builds configure `[profile.release]` in `Cargo.toml` with `lto = "thin"` and `codegen-units = 1` (added in commit `0757e9e`).
 
 ## Publishing
 

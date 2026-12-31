@@ -1144,6 +1144,14 @@ fn initialize_gpu(
             let (device, queue) = device_result.map_err(|error| {
                 RendererInitError::new(format!("could not create device: {error}"))
             })?;
+            device.on_uncaptured_error(Box::new(|error| {
+                eprintln!("terminal-renderer gpu event=uncaptured-error error={error}");
+            }));
+            device.set_device_lost_callback(|reason, message| {
+                eprintln!(
+                    "terminal-renderer gpu event=device-lost reason={reason:?} message={message:?}"
+                );
+            });
             drop(device_stage);
             startup_milestone("device-queue-ready");
             Ok((surface, adapter, device, queue))

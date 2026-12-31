@@ -36,23 +36,23 @@ jobs:
       - name: Verify committed branding assets and metadata
         run: python scripts/generate_branding.py --check
 
-      - name: Test release package manifests and smoke checks
-        run: python scripts/test_package_release.py
+      - name: Run Python script tests
+        run: python -m unittest discover -s scripts -p "test_*.py"
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Check workspace
-        run: cargo check --workspace --all-targets
+        run: cargo check --workspace --all-targets --locked
 
       - name: Run workspace tests
-        run: cargo test --workspace --all-targets
+        run: cargo test --workspace --all-targets --locked
 
       - name: Run doc tests
-        run: cargo test --workspace --doc
+        run: cargo test --workspace --doc --locked
 
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Build release executable
         run: cargo build --locked --release -p terminal-app --bin terminal --target x86_64-pc-windows-msvc

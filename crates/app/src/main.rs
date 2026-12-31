@@ -91,7 +91,7 @@ use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{CursorIcon, Window, WindowId};
 
 struct Application {
     chrome: window_chrome::Interaction,
@@ -130,6 +130,7 @@ struct Application {
     alternate_scroll_remainder: f64,
     mouse_wheel_remainder: f64,
     pointer_position: Option<PhysicalPosition<f64>>,
+    cursor_icon: Option<CursorIcon>,
     pressed_mouse_button: Option<TerminalMouseButton>,
     selection_dragging: bool,
     scrollbar_drag: Option<f64>,
@@ -144,6 +145,7 @@ struct Application {
     base_font_size: u16,
     font_size: u16,
     config_path: PathBuf,
+    config_watcher: Option<ConfigWatcher>,
     saved_workspaces_path: PathBuf,
     project_root_override: Option<PathBuf>,
     execute: Option<ExecuteCommand>,
@@ -819,6 +821,7 @@ impl Default for Application {
             alternate_scroll_remainder: 0.0,
             mouse_wheel_remainder: 0.0,
             pointer_position: None,
+            cursor_icon: None,
             pressed_mouse_button: None,
             selection_dragging: false,
             scrollbar_drag: None,
@@ -833,6 +836,7 @@ impl Default for Application {
             base_font_size: font_size,
             font_size,
             config_path: config_path(),
+            config_watcher: None,
             saved_workspaces_path: app_storage_directory().join("workspaces.toml"),
             project_root_override: None,
             execute: None,
@@ -1161,20 +1165,11 @@ impl Application {
         startup_milestone("terminal-state-created");
         app.reload_config();
         startup_milestone("config-loaded");
-        let path = app.config_path.clone();
-        std::thread::spawn(move || {
-            let mut previous = config_fingerprint(&path);
-            loop {
-                std::thread::sleep(Duration::from_millis(500));
-                let current = config_fingerprint(&path);
-                if current != previous {
-                    previous = current;
-                    if pty_wake_proxy.send_event(PtyWake::ConfigChanged).is_err() {
-                        break;
-                    }
-                }
-            }
-        });
+        app.config_watcher = Some(ConfigWatcher::spawn(
+            app.config_path.clone(),
+            Duration::from_millis(500),
+            move || pty_wake_proxy.send_event(PtyWake::ConfigChanged).is_ok(),
+        ));
         app
     }
 
@@ -2748,6 +2743,7 @@ impl Application {
                         self.config.window.blur,
                     ));
                     self.window = Some(window);
+                    self.cursor_icon = None;
                     drop(window_stage);
                     startup_milestone("window-created");
                 }
@@ -3993,7 +3989,6 @@ impl ApplicationHandler<PtyWake> for Application {
                     && !self.target_click_held
                 {
                     if let Some(window) = &self.window {
-                        use winit::window::CursorIcon;
                         let cursor = match hit {
                             Some(window_chrome::Hit::Resize(direction)) => match direction {
                                 winit::window::ResizeDirection::North
@@ -4008,7 +4003,10 @@ impl ApplicationHandler<PtyWake> for Application {
                             },
                             _ => CursorIcon::Default,
                         };
-                        window.set_cursor(cursor);
+                        if self.cursor_icon != Some(cursor) {
+                            window.set_cursor(cursor);
+                            self.cursor_icon = Some(cursor);
+                        }
                     }
                     if hit.is_some() || self.chrome.held {
                         self.set_scrollbar_hover(None);
@@ -4212,10 +4210,12 @@ impl ApplicationHandler<PtyWake> for Application {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                self.url_hints = None;
-                self.file_hints = None;
+                let hints_cleared =
+                    self.url_hints.take().is_some() | self.file_hints.take().is_some();
                 self.url_click = None;
-                self.invalidate_frame();
+                if hints_cleared {
+                    self.invalidate_frame();
+                }
                 if self.panel_open() || self.chrome_hit().is_some() || self.chrome.held {
                     return;
                 }
@@ -4480,12 +4480,14 @@ impl ApplicationHandler<PtyWake> for Application {
             self.renderer = None;
             self.window_effects = None;
             self.window = None;
+            self.cursor_icon = None;
         }
     }
 }
 
 impl Application {
     fn shutdown_sessions(&mut self) {
+        self.config_watcher.take();
         self.session_exit_requested = true;
         self.exited_panes.clear();
         self.pending_startup_command = None;
@@ -5429,6 +5431,113 @@ impl Application {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ConfigMetadata {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ConfigWatchState {
+    metadata: Option<ConfigMetadata>,
+    fingerprint: Option<u64>,
+}
+
+impl ConfigWatchState {
+    fn capture(path: &std::path::Path) -> Self {
+        let mut state = Self::default();
+        let _ = state.poll(path);
+        state
+    }
+
+    fn poll(&mut self, path: &std::path::Path) -> bool {
+        self.poll_with(path, config_fingerprint)
+    }
+
+    fn poll_with(
+        &mut self,
+        path: &std::path::Path,
+        read_fingerprint: impl FnOnce(&std::path::Path) -> Option<u64>,
+    ) -> bool {
+        let metadata = std::fs::metadata(path).ok().map(|meta| ConfigMetadata {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        });
+        self.poll_with_metadata(metadata, || read_fingerprint(path))
+    }
+
+    fn poll_with_metadata(
+        &mut self,
+        metadata: Option<ConfigMetadata>,
+        read_fingerprint: impl FnOnce() -> Option<u64>,
+    ) -> bool {
+        let Some(current_meta) = metadata else {
+            let changed = self.fingerprint.is_some();
+            self.metadata = None;
+            self.fingerprint = None;
+            return changed;
+        };
+        if current_meta.modified.is_some()
+            && self.fingerprint.is_some()
+            && self.metadata == Some(current_meta)
+        {
+            return false;
+        }
+        let current_fingerprint = read_fingerprint();
+        self.metadata = current_fingerprint.map(|_| current_meta);
+        let changed = current_fingerprint != self.fingerprint;
+        self.fingerprint = current_fingerprint;
+        changed
+    }
+}
+
+struct ConfigWatcher {
+    stop_tx: Option<std::sync::mpsc::Sender<()>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ConfigWatcher {
+    fn spawn(
+        path: PathBuf,
+        interval: Duration,
+        mut on_change: impl FnMut() -> bool + Send + 'static,
+    ) -> Self {
+        let mut state = ConfigWatchState::capture(&path);
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::Builder::new()
+            .name("config-watcher".into())
+            .spawn(move || {
+                loop {
+                    match stop_rx.recv_timeout(interval) {
+                        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                    if state.poll(&path) && !on_change() {
+                        break;
+                    }
+                }
+            })
+            .ok();
+        Self {
+            stop_tx: Some(stop_tx),
+            handle,
+        }
+    }
+
+    fn stop(&mut self) {
+        self.stop_tx.take();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for ConfigWatcher {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 fn config_fingerprint(path: &std::path::Path) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let bytes = std::fs::read(path).ok()?;
@@ -6106,6 +6215,7 @@ mod tests {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use super::PtyDrainBudget;
+    use super::{ConfigMetadata, ConfigWatchState, ConfigWatcher, config_fingerprint};
     use super::{Search, StartupPresentation};
     use super::{scrollbar_page_delta, selection_click_count};
     use terminal_renderer::{RedrawOutcome, ScrollbarHit};
@@ -10570,5 +10680,167 @@ mod tests {
         assert!(!frame.redraw_requested);
         assert!(!recovery.presented());
         assert_eq!(recovery, RecoveryRedraw::Idle);
+    }
+
+    #[test]
+    fn config_watch_state_skips_reads_when_metadata_unchanged_and_tracks_lifecycle() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "terminal-config-watch-{}-{unique}.toml",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+
+        let reads = std::cell::Cell::new(0usize);
+        let poll = |state: &mut ConfigWatchState| {
+            state.poll_with(&path, |p| {
+                reads.set(reads.get() + 1);
+                config_fingerprint(p)
+            })
+        };
+
+        // Missing file -> still missing: no reads, no change.
+        let mut state = ConfigWatchState::capture(&path);
+        assert!(!poll(&mut state));
+        assert_eq!(reads.get(), 0);
+
+        // File created -> read once, reports change.
+        std::fs::write(&path, "font.size = 13\n").unwrap();
+        assert!(poll(&mut state));
+        assert_eq!(reads.get(), 1);
+
+        // Unchanged metadata -> skips read, reports no change.
+        assert!(!poll(&mut state));
+        assert_eq!(reads.get(), 1);
+
+        // Content & length modified -> reads again, reports change.
+        std::fs::write(&path, "font.size = 140\n").unwrap();
+        assert!(poll(&mut state));
+        assert_eq!(reads.get(), 2);
+
+        // Unchanged again -> skips read.
+        assert!(!poll(&mut state));
+        assert_eq!(reads.get(), 2);
+
+        // File deleted -> skips read, reports change from Some -> None.
+        std::fs::remove_file(&path).unwrap();
+        assert!(poll(&mut state));
+        assert_eq!(reads.get(), 2);
+
+        // Still deleted -> skips read, reports no change.
+        assert!(!poll(&mut state));
+        assert_eq!(reads.get(), 2);
+    }
+
+    #[test]
+    fn config_watch_state_reads_when_modified_time_is_unavailable_and_ignores_same_content() {
+        let mut state = ConfigWatchState::default();
+        let mut reads = 0usize;
+
+        // Without mtime, every poll reads & hashes; identical fingerprint does not report change.
+        let meta_no_mtime = Some(ConfigMetadata {
+            len: 10,
+            modified: None,
+        });
+        assert!(state.poll_with_metadata(meta_no_mtime, || {
+            reads += 1;
+            Some(111)
+        }));
+        assert_eq!(reads, 1);
+        assert!(!state.poll_with_metadata(meta_no_mtime, || {
+            reads += 1;
+            Some(111)
+        }));
+        assert_eq!(reads, 2);
+        assert!(state.poll_with_metadata(meta_no_mtime, || {
+            reads += 1;
+            Some(222)
+        }));
+        assert_eq!(reads, 3);
+
+        // With mtime changing but content fingerprint unchanged, reads once and reports no change,
+        // then skips subsequent reads while metadata remains equal.
+        let t1 = std::time::UNIX_EPOCH + Duration::from_secs(100);
+        let t2 = std::time::UNIX_EPOCH + Duration::from_secs(101);
+        assert!(!state.poll_with_metadata(
+            Some(ConfigMetadata {
+                len: 10,
+                modified: Some(t1),
+            }),
+            || {
+                reads += 1;
+                Some(222)
+            }
+        ));
+        assert_eq!(reads, 4);
+        assert!(!state.poll_with_metadata(
+            Some(ConfigMetadata {
+                len: 10,
+                modified: Some(t1),
+            }),
+            || {
+                reads += 1;
+                Some(222)
+            }
+        ));
+        assert_eq!(reads, 4);
+        assert!(!state.poll_with_metadata(
+            Some(ConfigMetadata {
+                len: 10,
+                modified: Some(t2),
+            }),
+            || {
+                reads += 1;
+                Some(222)
+            }
+        ));
+        assert_eq!(reads, 5);
+    }
+
+    #[test]
+    fn config_watcher_stops_cleanly_without_waiting_for_poll_interval() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "terminal-config-watcher-stop-{}-{unique}.toml",
+            std::process::id()
+        ));
+        let mut watcher = ConfigWatcher::spawn(path, Duration::from_secs(30), || true);
+        let start = Instant::now();
+        watcher.stop();
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "watcher stop waited {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn config_watcher_notifies_on_file_change() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "terminal-config-watcher-change-{}-{unique}.toml",
+            std::process::id()
+        ));
+        std::fs::write(&path, "font.size = 12\n").unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut watcher =
+            ConfigWatcher::spawn(path.clone(), Duration::from_millis(10), move || {
+                let _ = tx.send(());
+                false
+            });
+        std::fs::write(&path, "font.size = 150\n").unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(2)).is_ok());
+        watcher.stop();
+        let _ = std::fs::remove_file(&path);
     }
 }

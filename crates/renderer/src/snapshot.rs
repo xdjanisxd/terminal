@@ -374,21 +374,6 @@ impl TerminalRenderData {
         if line_count == 0 || self.columns == 0 {
             return;
         }
-        for cell in &mut self.cells {
-            if let Some(found) = overlay.search_matches.iter().find(|found| {
-                cell.row == found.row
-                    && cell.column < found.end_column
-                    && cell.column + cell.width > found.start_column
-            }) {
-                if found.active {
-                    cell.foreground = theme.ui.selected_foreground;
-                    cell.background = theme.ui.search_active_background;
-                } else {
-                    cell.foreground = theme.ui.search_match_foreground;
-                    cell.background = theme.ui.search_match_background;
-                }
-            }
-        }
         let first_row = if overlay.bottom {
             self.rows - line_count
         } else {
@@ -397,6 +382,48 @@ impl TerminalRenderData {
         // Drop entire covered rows so wide terminal cells cannot overlap the panel.
         self.cells
             .retain(|cell| cell.row < first_row || cell.row >= first_row + line_count);
+        if !overlay.search_matches.is_empty() && !self.cells.is_empty() {
+            let apply_style = |cell: &mut RenderCell, active: bool| {
+                if active {
+                    cell.foreground = theme.ui.selected_foreground;
+                    cell.background = theme.ui.search_active_background;
+                } else {
+                    cell.foreground = theme.ui.search_match_foreground;
+                    cell.background = theme.ui.search_match_background;
+                }
+            };
+            let cells_ordered = self.cells.windows(2).all(|pair| {
+                let (left, right) = (&pair[0], &pair[1]);
+                left.row < right.row
+                    || (left.row == right.row && left.column + left.width <= right.column)
+            });
+            if cells_ordered {
+                // Apply matches in reverse order so earlier matches in
+                // `overlay.search_matches` take precedence on overlap, matching
+                // first-match semantics without scanning all matches per cell.
+                for found in overlay.search_matches.iter().rev() {
+                    let start = self.cells.partition_point(|cell| {
+                        (cell.row, cell.column + cell.width) <= (found.row, found.start_column)
+                    });
+                    for cell in &mut self.cells[start..] {
+                        if cell.row != found.row || cell.column >= found.end_column {
+                            break;
+                        }
+                        apply_style(cell, found.active);
+                    }
+                }
+            } else {
+                for cell in &mut self.cells {
+                    if let Some(found) = overlay.search_matches.iter().find(|found| {
+                        cell.row == found.row
+                            && cell.column < found.end_column
+                            && cell.column + cell.width > found.start_column
+                    }) {
+                        apply_style(cell, found.active);
+                    }
+                }
+            }
+        }
         self.cursor = None;
         for (index, line) in overlay.lines.iter().take(line_count).enumerate() {
             let row = first_row + index;
@@ -1325,5 +1352,152 @@ mod opacity_tests {
                 .iter()
                 .all(|cell| cell.foreground == theme.ui.selected_foreground)
         );
+    }
+
+    #[test]
+    fn search_overlay_preserves_first_match_precedence_and_wide_char_overlap() {
+        let mut state = TerminalState::new(TerminalDimensions::new(8, 3).unwrap());
+        terminal_core::TerminalParser::new()
+            .advance(&mut state, "A界B界C\r\nXYZ123".as_bytes())
+            .unwrap();
+        let theme = RenderTheme::default();
+        let mut data = TerminalRenderData::from_terminal_with_theme(&state, &theme);
+        // Row 0 layout: 'A'(0..1), '界'(1..3), 'B'(3..4), '界'(4..6), 'C'(6..7)
+        // Row 1 layout: 'X'(0..1), 'Y'(1..2), 'Z'(2..3), '1'(3..4), '2'(4..5), '3'(5..6)
+        data.apply_text_overlay(
+            &TextOverlay {
+                lines: vec![OverlayLine {
+                    text: "Find".into(),
+                    selected: true,
+                    accent_column: None,
+                }],
+                bottom: true,
+                search_matches: vec![
+                    // Overlapping on row 0 col 2..5: inactive comes first and wins on col 2..4.
+                    SearchHighlight {
+                        row: 0,
+                        start_column: 2,
+                        end_column: 4,
+                        active: false,
+                    },
+                    SearchHighlight {
+                        row: 0,
+                        start_column: 3,
+                        end_column: 5,
+                        active: true,
+                    },
+                    // Overlapping on row 1 col 1..4: active comes first and wins on col 1..3.
+                    SearchHighlight {
+                        row: 1,
+                        start_column: 1,
+                        end_column: 3,
+                        active: true,
+                    },
+                    SearchHighlight {
+                        row: 1,
+                        start_column: 2,
+                        end_column: 5,
+                        active: false,
+                    },
+                    // Covered row and out-of-bounds row should be ignored safely.
+                    SearchHighlight {
+                        row: 2,
+                        start_column: 0,
+                        end_column: 4,
+                        active: true,
+                    },
+                    SearchHighlight {
+                        row: 99,
+                        start_column: 0,
+                        end_column: 4,
+                        active: true,
+                    },
+                ],
+                search_markers: Vec::new(),
+            },
+            &theme,
+        );
+
+        let cell_at = |row: usize, column: usize| {
+            data.cells
+                .iter()
+                .find(|cell| cell.row == row && cell.column == column)
+                .unwrap()
+        };
+
+        // Row 0:
+        // 'A' (0..1): untouched
+        assert_eq!(cell_at(0, 0).background, theme.background);
+        // '界' (1..3): overlaps match 0 (2..4, inactive)
+        assert_eq!(cell_at(0, 1).background, theme.ui.search_match_background);
+        assert_eq!(cell_at(0, 1).foreground, theme.ui.search_match_foreground);
+        // 'B' (3..4): overlaps both match 0 (inactive) and match 1 (active); first match wins.
+        assert_eq!(cell_at(0, 3).background, theme.ui.search_match_background);
+        assert_eq!(cell_at(0, 3).foreground, theme.ui.search_match_foreground);
+        // '界' (4..6): overlaps match 1 (3..5, active)
+        assert_eq!(cell_at(0, 4).background, theme.ui.search_active_background);
+        assert_eq!(cell_at(0, 4).foreground, theme.ui.selected_foreground);
+        // 'C' (6..7): untouched
+        assert_eq!(cell_at(0, 6).background, theme.background);
+
+        // Row 1:
+        assert_eq!(cell_at(1, 0).background, theme.background);
+        assert_eq!(cell_at(1, 1).background, theme.ui.search_active_background);
+        // 'Z' (2..3): overlaps active match first, then inactive; active wins.
+        assert_eq!(cell_at(1, 2).background, theme.ui.search_active_background);
+        assert_eq!(cell_at(1, 2).foreground, theme.ui.selected_foreground);
+        assert_eq!(cell_at(1, 3).background, theme.ui.search_match_background);
+        assert_eq!(cell_at(1, 4).background, theme.ui.search_match_background);
+        assert_eq!(cell_at(1, 5).background, theme.background);
+    }
+
+    #[test]
+    fn search_overlay_handles_unsorted_cells_identically() {
+        let mut state = TerminalState::new(TerminalDimensions::new(5, 2).unwrap());
+        terminal_core::TerminalParser::new()
+            .advance(&mut state, b"ABCDE")
+            .unwrap();
+        let theme = RenderTheme::default();
+        let mut data = TerminalRenderData::from_terminal_with_theme(&state, &theme);
+        data.cells.reverse();
+        data.apply_text_overlay(
+            &TextOverlay {
+                lines: vec![OverlayLine {
+                    text: "Find".into(),
+                    selected: false,
+                    accent_column: None,
+                }],
+                bottom: true,
+                search_matches: vec![
+                    SearchHighlight {
+                        row: 0,
+                        start_column: 1,
+                        end_column: 3,
+                        active: true,
+                    },
+                    SearchHighlight {
+                        row: 0,
+                        start_column: 2,
+                        end_column: 4,
+                        active: false,
+                    },
+                ],
+                search_markers: Vec::new(),
+            },
+            &theme,
+        );
+
+        let bg = |column: usize| {
+            data.cells
+                .iter()
+                .find(|cell| cell.row == 0 && cell.column == column)
+                .unwrap()
+                .background
+        };
+        assert_eq!(bg(0), theme.background);
+        assert_eq!(bg(1), theme.ui.search_active_background);
+        assert_eq!(bg(2), theme.ui.search_active_background);
+        assert_eq!(bg(3), theme.ui.search_match_background);
+        assert_eq!(bg(4), theme.background);
     }
 }

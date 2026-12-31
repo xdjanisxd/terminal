@@ -265,10 +265,31 @@ pub fn open_url(uri: &str) -> io::Result<()> {
         let program = "open";
         #[cfg(not(target_os = "macos"))]
         let program = "xdg-open";
-        std::process::Command::new(program)
-            .arg(uri)
-            .spawn()
-            .map(|_| ())
+        spawn_and_reap(program, uri)
+    }
+}
+
+#[cfg(not(windows))]
+fn spawn_and_reap(program: &str, arg: &str) -> io::Result<()> {
+    let mut child = std::process::Command::new(program).arg(arg).spawn()?;
+    let _ = std::thread::Builder::new()
+        .name("url-opener-reaper".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    Ok(())
+}
+
+#[cfg(all(test, not(windows)))]
+mod open_url_tests {
+    use super::*;
+
+    #[test]
+    fn spawn_and_reap_launches_and_reports_missing_program() {
+        assert!(spawn_and_reap("true", "").is_ok());
+        assert!(
+            spawn_and_reap("__nonexistent_url_opener_binary__", "https://example.com").is_err()
+        );
     }
 }
 

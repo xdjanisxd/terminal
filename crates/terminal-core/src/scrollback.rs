@@ -19,8 +19,8 @@ pub(crate) struct Scrollback {
 impl Scrollback {
     pub(crate) fn new() -> Self {
         Self {
-            rows: VecDeque::with_capacity(MAX_SCROLLBACK_ROWS),
-            wrapped: VecDeque::with_capacity(MAX_SCROLLBACK_ROWS),
+            rows: VecDeque::new(),
+            wrapped: VecDeque::new(),
             capacity: MAX_SCROLLBACK_ROWS,
         }
     }
@@ -135,5 +135,24 @@ mod tests {
 
         assert_eq!(scrollback.len(), MAX_SCROLLBACK_ROWS);
         assert_eq!(scrollback.row(0).unwrap()[0].character(), 'B');
+    }
+
+    #[test]
+    fn new_allocates_lazily_and_caps_at_max_scrollback_rows() {
+        let mut scrollback = Scrollback::new();
+        assert_eq!(scrollback.len(), 0);
+        assert_eq!(scrollback.rows.capacity(), 0);
+        assert_eq!(scrollback.wrapped.capacity(), 0);
+        assert_eq!(scrollback.capacity(), MAX_SCROLLBACK_ROWS);
+
+        for row in 0..=MAX_SCROLLBACK_ROWS {
+            scrollback.push(&[Cell::new(
+                char::from_u32(u32::from(b'a') + u32::try_from(row % 26).unwrap()).unwrap(),
+                Default::default(),
+            )]);
+        }
+
+        assert_eq!(scrollback.len(), MAX_SCROLLBACK_ROWS);
+        assert_eq!(scrollback.row(0).unwrap()[0].character(), 'b');
     }
 }

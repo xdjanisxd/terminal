@@ -237,7 +237,9 @@ impl fmt::Display for FontProcessingError {
 
 impl Error for FontProcessingError {}
 
-const GLYPH_CACHE_CAPACITY: usize = 256;
+// Keep the CPU rasterization cache comfortably larger than the GPU atlas so
+// atlas evictions on glyph-heavy frames do not force immediate re-rasterization.
+const GLYPH_CACHE_CAPACITY: usize = 1024;
 const SHAPED_TEXT_CACHE_CAPACITY: usize = 512;
 
 #[derive(Clone, Eq, Hash, PartialEq)]

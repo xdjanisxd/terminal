@@ -716,11 +716,11 @@ mod session_drop_tests {
 /// Maximum queued commands. Eight commands bounds controller memory while allowing
 /// short write/resize bursts; a full queue rejects the newest command explicitly.
 pub const PTY_COMMAND_CAPACITY: usize = 8;
-/// Maximum queued events. At most eight 1 KiB raw chunks (plus terminal events)
+/// Maximum queued events. At most eight 16 KiB raw chunks (plus terminal events)
 /// await the consumer; a full queue blocks the producer instead of dropping data.
 pub const PTY_EVENT_CAPACITY: usize = 8;
 /// Largest raw output payload placed in one event. Reads remain arbitrary chunks.
-pub const PTY_READ_CHUNK_SIZE: usize = 1024;
+pub const PTY_READ_CHUNK_SIZE: usize = 16 * 1024;
 const LIFECYCLE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Owned operations accepted by a PTY worker.

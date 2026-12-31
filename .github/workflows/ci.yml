@@ -1,10 +1,10 @@
 name: CI
 
 on:
+  push:
+    branches: [master]
+  pull_request:
   workflow_dispatch:
-  #push:
-  #  branches-ignore:
-  #   - 'master'
       
 permissions:
   contents: read
@@ -42,14 +42,34 @@ jobs:
       - name: Select stable Rust
         run: rustup default stable
 
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Install branding validation dependency
+        run: python -m pip install -r scripts/branding-requirements.txt
+
+      - name: Verify committed branding assets and metadata
+        run: python scripts/generate_branding.py --check
+
+      - name: Run Python script tests
+        run: python -m unittest discover -s scripts -p "test_*.py"
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Check workspace
-        run: cargo check --workspace --all-targets
+        run: cargo check --workspace --all-targets --locked
 
       - name: Run tests
-        run: cargo test --workspace --all-targets
+        run: cargo test --workspace --all-targets --locked
+
+      - name: Run doc tests
+        run: cargo test --workspace --doc --locked
 
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
