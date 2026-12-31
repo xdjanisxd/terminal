@@ -5,6 +5,10 @@
 # Rust backup files
 **/*.rs.bk
 
+# Python bytecode
+__pycache__/
+*.pyc
+
 # Editors
 .idea/
 .vscode/
