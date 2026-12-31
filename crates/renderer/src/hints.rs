@@ -108,7 +108,7 @@ fn label_drawing(
                 column,
                 width: 1,
                 character,
-                text: RenderText::Combined(character.to_string()),
+                text: RenderText::scalar(character),
                 foreground: theme.ui.selected_foreground,
                 background,
                 underline: terminal_core::UnderlineStyle::Disabled,

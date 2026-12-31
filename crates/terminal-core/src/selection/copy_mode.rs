@@ -199,7 +199,9 @@ impl TerminalState {
     }
 
     fn copy_mode_row(&self, row: usize) -> &[Cell] {
-        let row = row - self.selection_history_origin();
+        let Some(row) = row.checked_sub(self.selection_history_origin()) else {
+            return &[];
+        };
         let history = self.scrollback_len();
         if row < history {
             self.scrollback_row(row).unwrap_or_default()
@@ -301,5 +303,23 @@ impl TerminalState {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{TerminalDimensions, TerminalState};
+
+    #[test]
+    fn copy_mode_row_handles_rows_before_history_origin() {
+        let mut state = TerminalState::new(TerminalDimensions::new(4, 2).unwrap());
+        state.index();
+        state.index();
+        assert_eq!(state.scrollback_len(), 1);
+        state.erase_scrollback();
+        assert_eq!(state.selection_history_origin(), 1);
+
+        assert!(state.copy_mode_row(0).is_empty());
+        assert_eq!(state.copy_mode_row(1).len(), 4);
     }
 }

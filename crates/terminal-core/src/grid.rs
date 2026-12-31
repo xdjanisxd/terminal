@@ -168,7 +168,7 @@ impl ScreenGrid {
             .index_of(row, column)
             .expect("terminal state keeps cell writes in bounds");
         self.cells[index] = Cell::new(character, attributes);
-        self.normalize_row(row, Cell::default());
+        self.normalize_local(row, column, column + 1, Cell::default());
     }
 
     /// Writes one complete two-column character at an in-bounds leading column.
@@ -187,7 +187,7 @@ impl ScreenGrid {
             .expect("terminal state keeps cell writes in bounds");
         self.cells[index] = Cell::wide_lead(character, attributes);
         self.cells[index + 1] = Cell::wide_continuation();
-        self.normalize_row(row, Cell::default());
+        self.normalize_local(row, column, column + 2, Cell::default());
     }
 
     pub(crate) fn insert_cells(&mut self, row: usize, column: usize, count: usize, cell: Cell) {
@@ -230,6 +230,9 @@ impl ScreenGrid {
     }
 
     pub(crate) fn erase_cells(&mut self, start: usize, end: usize, blank: Cell) {
+        if start >= end {
+            return;
+        }
         self.cells[start..end].fill(blank);
         let columns = self.dimensions.columns();
         let first_row = start / columns;
@@ -281,14 +284,28 @@ impl ScreenGrid {
         }
     }
 
+    fn normalize_local(&mut self, row: usize, write_start: usize, write_end: usize, blank: Cell) {
+        let start = write_start.saturating_sub(1);
+        let end = (write_end + 1).min(self.dimensions.columns());
+        self.normalize_row_range(row, start, end, blank);
+    }
+
     fn normalize_row(&mut self, row: usize, blank: Cell) {
+        self.normalize_row_range(row, 0, self.dimensions.columns(), blank);
+    }
+
+    fn normalize_row_range(
+        &mut self,
+        row: usize,
+        start_column: usize,
+        end_column: usize,
+        blank: Cell,
+    ) {
         let columns = self.dimensions.columns();
         let start = row * columns;
-        let end = start + columns;
-        let mut column = 0;
-        while column < columns {
+        for column in start_column..end_column {
             match self.cells[start + column].occupancy() {
-                CellOccupancy::Single => column += 1,
+                CellOccupancy::Single => {}
                 CellOccupancy::WideLead => {
                     if column + 1 >= columns
                         || self.cells[start + column + 1].occupancy()
@@ -296,7 +313,6 @@ impl ScreenGrid {
                     {
                         self.cells[start + column] = blank;
                     }
-                    column += 1;
                 }
                 CellOccupancy::WideContinuation => {
                     if column == 0
@@ -304,12 +320,10 @@ impl ScreenGrid {
                     {
                         self.cells[start + column] = blank;
                     }
-                    column += 1;
                 }
             }
         }
         debug_assert!(self.row_wide_cells_are_valid(row));
-        debug_assert_eq!(end, start + columns);
     }
 
     fn wide_cells_are_valid(&self) -> bool {
@@ -590,5 +604,70 @@ mod tests {
             (0..6).map(|row| row_text(&bottom, row)).collect::<Vec<_>>(),
             ["ab", "cd", "ef", "  ", "gh", "ij"]
         );
+    }
+
+    #[test]
+    fn erase_cells_ignores_empty_or_inverted_ranges() {
+        let mut grid = labeled_grid();
+        let expected = grid.clone();
+
+        grid.erase_cells(0, 0, Cell::default());
+        grid.erase_cells(4, 4, Cell::default());
+        grid.erase_cells(5, 3, Cell::default());
+
+        assert_eq!(grid, expected);
+    }
+
+    #[test]
+    fn local_write_normalization_matches_full_row_normalization() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next_u64 = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+
+        for columns in [1usize, 2, 3, 5, 12, 80] {
+            let rows = 4;
+            let dimensions = TerminalDimensions::new(columns, rows).unwrap();
+            let mut local_grid = ScreenGrid::new(dimensions);
+            let mut full_grid = ScreenGrid::new(dimensions);
+
+            for step in 0..2_000 {
+                let row = (next_u64() as usize) % rows;
+                let column = (next_u64() as usize) % columns;
+                let bg = CellColor::Indexed((next_u64() & 0xff) as u8);
+                let attributes = CellAttributes::new(CellColor::Default, bg);
+                let write_wide_char = columns > 1 && column + 1 < columns && (next_u64() & 1) == 1;
+
+                if write_wide_char {
+                    let ch = if (step & 1) == 0 { '界' } else { '中' };
+                    local_grid.write_wide(row, column, ch, attributes);
+
+                    let blank = Cell::blank(attributes.background());
+                    full_grid.clear_wide_at(row, column, blank);
+                    full_grid.clear_wide_at(row, column + 1, blank);
+                    let index = full_grid.index_of(row, column).unwrap();
+                    full_grid.cells[index] = Cell::wide_lead(ch, attributes);
+                    full_grid.cells[index + 1] = Cell::wide_continuation();
+                    full_grid.normalize_row(row, Cell::default());
+                } else {
+                    let ch = (b'a' + (step % 26) as u8) as char;
+                    local_grid.write_single(row, column, ch, attributes);
+
+                    let blank = Cell::blank(attributes.background());
+                    full_grid.clear_wide_at(row, column, blank);
+                    let index = full_grid.index_of(row, column).unwrap();
+                    full_grid.cells[index] = Cell::new(ch, attributes);
+                    full_grid.normalize_row(row, Cell::default());
+                }
+
+                assert_eq!(
+                    local_grid, full_grid,
+                    "mismatch at columns={columns} step={step} row={row} column={column}"
+                );
+            }
+        }
     }
 }

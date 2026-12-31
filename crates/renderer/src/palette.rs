@@ -245,7 +245,7 @@ fn draw_panel(
                 column,
                 width,
                 character,
-                text: RenderText::Combined(character.to_string()),
+                text: RenderText::scalar(character),
                 foreground: if accent == Some(column) {
                     theme.ui.accent
                 } else {
@@ -267,7 +267,7 @@ fn draw_panel(
                 column,
                 width: 1,
                 character: '…',
-                text: RenderText::Combined("…".into()),
+                text: RenderText::scalar('…'),
                 foreground,
                 background,
                 underline: terminal_core::UnderlineStyle::Disabled,

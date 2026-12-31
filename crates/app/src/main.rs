@@ -1019,21 +1019,20 @@ impl Application {
         let mut definition = self.workspace.definition();
         for (tab, saved_tab) in self.workspace.tabs().iter().zip(&mut definition.tabs) {
             let roots: Vec<_> = tab
-                .panes()
-                .iter()
-                .map(|pane| {
-                    let terminal = if pane.id == self.active_runtime_pane {
+                .pane_ids()
+                .map(|pane_id| {
+                    let terminal = if pane_id == self.active_runtime_pane {
                         Some(&self.terminal)
                     } else {
                         self.inactive_panes
-                            .get(&pane.id)
+                            .get(&pane_id)
                             .map(|runtime| &runtime.terminal)
                     };
-                    let inherited = if pane.id == self.active_runtime_pane {
+                    let inherited = if pane_id == self.active_runtime_pane {
                         self.inherited_cwd.as_ref()
                     } else {
                         self.inactive_panes
-                            .get(&pane.id)
+                            .get(&pane_id)
                             .and_then(|runtime| runtime.inherited_cwd.as_ref())
                     };
                     terminal
@@ -1042,7 +1041,7 @@ impl Application {
                         .and_then(local_cwd_from_osc7)
                         .or_else(|| {
                             self.workspace
-                                .pane_launch(pane.id)
+                                .pane_launch(pane_id)
                                 .and_then(|(root, _)| root)
                         })
                         .or_else(|| inherited.cloned())
@@ -1110,10 +1109,9 @@ impl Application {
                 self.parser = TerminalParser::with_osc52_policy(Osc52Policy::Deny);
                 let active = workspace.active_pane();
                 self.inactive_panes = workspace
-                    .panes()
-                    .into_iter()
-                    .filter(|pane| pane.id != active)
-                    .map(|pane| (pane.id, PaneRuntime::new(dimensions, &self.config.theme)))
+                    .pane_ids()
+                    .filter(|&id| id != active)
+                    .map(|id| (id, PaneRuntime::new(dimensions, &self.config.theme)))
                     .collect();
                 self.workspace = workspace;
                 self.active_runtime_pane = active;
@@ -1284,10 +1282,9 @@ impl Application {
         let active = workspace.active_pane();
         let dimensions = self.terminal.dimensions();
         self.inactive_panes = workspace
-            .panes()
-            .into_iter()
-            .filter(|pane| pane.id != active)
-            .map(|pane| (pane.id, PaneRuntime::new(dimensions, &self.config.theme)))
+            .pane_ids()
+            .filter(|&id| id != active)
+            .map(|id| (id, PaneRuntime::new(dimensions, &self.config.theme)))
             .collect();
         let cursor_style = configured_cursor_style(&self.config);
         for pane in self.inactive_panes.values_mut() {
@@ -1419,26 +1416,22 @@ impl Application {
 
     fn workspace_window_title(&self) -> String {
         let tab = self.workspace.active_tab();
-        let panes = tab.panes();
+        let pane_count = tab.pane_count();
         if self.workspace.tabs().len() == 1
-            && panes.len() == 1
+            && pane_count == 1
             && tab.custom_title.is_none()
             && self.terminal.shell_title().is_none()
         {
             "Terminal".to_owned()
         } else {
-            let pane_index = panes
-                .iter()
-                .position(|pane| pane.id == tab.active_pane)
-                .unwrap()
-                + 1;
+            let pane_index = tab.pane_ids().position(|id| id == tab.active_pane).unwrap() + 1;
             format!(
                 "Terminal — {} ({}/{}) — Pane {}/{}",
                 self.active_tab_title(),
                 self.workspace.active_tab_index() + 1,
                 self.workspace.tabs().len(),
                 pane_index,
-                panes.len(),
+                pane_count,
             )
         }
     }
@@ -1566,7 +1559,7 @@ impl Application {
             .workspace
             .tabs()
             .iter()
-            .find(|tab| tab.panes().iter().any(|candidate| candidate.id == pane))
+            .find(|tab| tab.contains_pane(pane))
             .map(|tab| tab.id)
         else {
             return;
@@ -1592,9 +1585,6 @@ impl Application {
     }
 
     fn close_exited_panes(&mut self) {
-        // Removal follows the drain so queued events retain their original owner.
-        // Workspace ordering makes simultaneous exits deterministic.
-        let exited = std::mem::take(&mut self.exited_panes);
         // The diagnostic workload owns its EOF/exit/final-frame completion.
         if self
             .throughput
@@ -1603,11 +1593,18 @@ impl Application {
         {
             return;
         }
-        for pane in self.workspace.panes() {
-            if !exited.contains(&pane.id) || self.session_exit_requested {
+        if self.exited_panes.is_empty() {
+            return;
+        }
+        // Removal follows the drain so queued events retain their original owner.
+        // Workspace ordering makes simultaneous exits deterministic.
+        let exited = std::mem::take(&mut self.exited_panes);
+        let pane_ids: Vec<_> = self.workspace.pane_ids().collect();
+        for pane_id in pane_ids {
+            if !exited.contains(&pane_id) || self.session_exit_requested {
                 continue;
             }
-            if self.workspace.panes().len() == 1 {
+            if self.workspace.pane_count() == 1 {
                 self.session_exit_requested = true;
                 self.pending_startup_command = None;
                 self.file_hint_shell = FileHintShell::default();
@@ -1615,7 +1612,7 @@ impl Application {
                 self.pty.take();
                 emit_diagnostic(format_args!("app event=last-shell-exited"));
             } else {
-                self.remove_pane(pane.id);
+                self.remove_pane(pane_id);
             }
         }
     }
@@ -1965,7 +1962,7 @@ impl Application {
             .workspace
             .tabs()
             .iter()
-            .find(|tab| tab.id != active_tab && tab.panes().iter().any(|pane| pane.id == pane_id))
+            .find(|tab| tab.id != active_tab && tab.contains_pane(pane_id))
             .map(|tab| tab.id)
             && self.unseen_tab_activity.insert(tab_id)
             && self.tab_picker.is_some()
@@ -2088,7 +2085,7 @@ impl Application {
             return false;
         }
         if !self.config.window.confirm_close
-            || (self.workspace.tabs().len() == 1 && self.workspace.active_tab().panes().len() == 1)
+            || (self.workspace.tabs().len() == 1 && self.workspace.active_tab().pane_count() == 1)
         {
             return true;
         }
@@ -3008,7 +3005,7 @@ impl Application {
                 now,
                 renderer.hud_metrics(),
                 terminal_platform::resident_memory_bytes(),
-                self.workspace.panes().len(),
+                self.workspace.pane_count(),
                 self.terminal.scrollback_len(),
             )));
             self.invalidate_hud();
@@ -3302,21 +3299,14 @@ impl Application {
         let mut events = 0;
         let mut bytes = 0;
         let mut visible_output = false;
-        let panes: Vec<_> = self
-            .workspace
-            .panes()
-            .into_iter()
-            .map(|pane| pane.id)
-            .collect();
+        let panes: Vec<_> = self.workspace.pane_ids().collect();
         let mut schedule = PtyDrainSchedule::new(panes.len(), self.pty_drain_cursor);
-        let visible: HashSet<_> = self
-            .workspace
-            .active_tab()
-            .panes()
-            .iter()
-            .map(|pane| pane.id)
-            .collect();
-        let mut background_output = HashSet::new();
+        let visible: HashSet<_> = if self.inactive_panes.is_empty() {
+            HashSet::new()
+        } else {
+            self.workspace.active_tab().pane_ids().collect()
+        };
+        let mut background_output: Option<HashSet<PaneId>> = None;
         while let Some(index) = schedule.next(&budget) {
             let pane_id = panes[index];
             let worker = if pane_id == self.active_runtime_pane {
@@ -3374,7 +3364,9 @@ impl Application {
                 let published = handle_background_pty_event(pane_id, runtime, event);
                 visible_output |= is_visible && published;
                 if !is_visible && runtime.parser.content_version() != previous_content {
-                    background_output.insert(pane_id);
+                    background_output
+                        .get_or_insert_with(HashSet::new)
+                        .insert(pane_id);
                 }
             }
             if is_output && let Some(stats) = &mut self.throughput {
@@ -3387,8 +3379,10 @@ impl Application {
             hud.output(Instant::now(), bytes);
         }
         self.pty_drain_cursor = schedule.cursor;
-        for pane_id in background_output {
-            self.record_background_output(pane_id);
+        if let Some(background_output) = background_output {
+            for pane_id in background_output {
+                self.record_background_output(pane_id);
+            }
         }
         self.close_exited_panes();
         // Continue on the next event-loop turn. Repeated proxy notifications can
@@ -3556,14 +3550,13 @@ impl Application {
             self.finish_active_pty_output(&[], previous_title_version, replies);
         }
 
-        let visible = self.workspace.active_tab().panes();
         let mut background_output = Vec::new();
         for (&pane_id, runtime) in &mut self.inactive_panes {
             let previous_content = runtime.parser.content_version();
             if expire_terminal_output(&mut runtime.parser, &mut runtime.terminal, now) {
                 let replies = take_terminal_replies(&mut runtime.terminal);
                 finish_background_pty_output(pane_id, runtime, &[], replies);
-                if visible.iter().any(|pane| pane.id == pane_id) {
+                if self.workspace.active_tab().contains_pane(pane_id) {
                     visible_output = true;
                 } else if runtime.parser.content_version() != previous_content {
                     background_output.push(pane_id);
@@ -3943,7 +3936,6 @@ impl ApplicationHandler<PtyWake> for Application {
                     self.hint_keys_held.clear();
                     self.keyboard.clear();
                     self.chrome = window_chrome::Interaction::default();
-                    self.invalidate_frame();
                     self.pressed_mouse_button = None;
                     self.pointer_position = None;
                     self.selection_dragging = false;

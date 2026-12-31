@@ -121,7 +121,7 @@ pub enum RenderText {
 }
 
 impl RenderText {
-    fn scalar(character: char) -> Self {
+    pub(crate) fn scalar(character: char) -> Self {
         let mut bytes = [0; 4];
         let len = character.encode_utf8(&mut bytes).len() as u8;
         Self::Scalar { bytes, len }

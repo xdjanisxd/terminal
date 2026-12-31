@@ -557,3 +557,23 @@ fn workspace_replacement_repeatedly_reaps_real_workers() {
         );
     }
 }
+
+#[test]
+fn close_exited_panes_preserves_exits_during_throughput_workload() {
+    let mut stats = crate::throughput::Stats::default();
+    stats.workload = Some("finite".into());
+    let mut app = Application {
+        throughput: Some(stats),
+        ..Application::default()
+    };
+    let pane = app.workspace.active_pane();
+    app.exited_panes.insert(pane);
+    app.close_exited_panes();
+    assert!(!app.session_exit_requested);
+    assert!(app.exited_panes.contains(&pane));
+
+    app.throughput = None;
+    app.close_exited_panes();
+    assert!(app.session_exit_requested);
+    assert!(app.exited_panes.is_empty());
+}

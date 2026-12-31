@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,7 @@ const ATLAS_SLOT_SIZE: u32 = 64;
 const ATLAS_COLUMNS: u32 = ATLAS_WIDTH / ATLAS_SLOT_SIZE;
 const ATLAS_CAPACITY: usize = (ATLAS_COLUMNS * (ATLAS_HEIGHT / ATLAS_SLOT_SIZE)) as usize;
 // Mirrors terminal-core's total decoded graphics budget.
+#[cfg(test)]
 const GRAPHICS_CACHE_LIMIT: usize = 16 * 1024 * 1024;
 
 #[cfg(test)]
@@ -339,7 +340,6 @@ struct CachedGraphics {
     _texture: wgpu::Texture,
     bind_group: wgpu::BindGroup,
     bytes: usize,
-    last_used: u64,
 }
 
 pub(super) struct DrawResources {
@@ -347,6 +347,7 @@ pub(super) struct DrawResources {
     composition: Option<CompositionResources>,
     background_pipeline: Option<wgpu::RenderPipeline>,
     format: wgpu::TextureFormat,
+    shader: wgpu::ShaderModule,
     rect_pipeline: wgpu::RenderPipeline,
     glyph_pipeline: wgpu::RenderPipeline,
     glyph_bind_group_layout: wgpu::BindGroupLayout,
@@ -356,7 +357,6 @@ pub(super) struct DrawResources {
     graphics: Vec<GlyphInstance>,
     graphics_cache: HashMap<usize, CachedGraphics>,
     graphics_cache_bytes: usize,
-    graphics_clock: u64,
     rectangle_buffer: Option<InstanceBuffer<RectInstance>>,
     glyph_buffer: Option<InstanceBuffer<GlyphInstance>>,
     graphics_buffer: Option<InstanceBuffer<GlyphInstance>>,
@@ -591,6 +591,7 @@ impl DrawResources {
             composition: None,
             background_pipeline: None,
             format,
+            shader,
             rect_pipeline,
             glyph_pipeline,
             glyph_bind_group_layout,
@@ -600,7 +601,6 @@ impl DrawResources {
             graphics: Vec::new(),
             graphics_cache: HashMap::new(),
             graphics_cache_bytes: 0,
-            graphics_clock: 0,
             rectangle_buffer: None,
             glyph_buffer: None,
             graphics_buffer: None,
@@ -769,12 +769,11 @@ impl DrawResources {
         queue: &wgpu::Queue,
         images: &[Arc<terminal_core::GraphicsImage>],
     ) {
-        self.graphics_clock = self.graphics_clock.wrapping_add(1);
         let visible = images
             .iter()
             .filter(|image| valid_graphics_image(image))
             .map(|image| Arc::as_ptr(image) as usize)
-            .collect::<Vec<_>>();
+            .collect::<HashSet<_>>();
         for image in images.iter().filter(|image| valid_graphics_image(image)) {
             self.ensure_graphics_texture(device, queue, Arc::clone(image));
         }
@@ -792,8 +791,7 @@ impl DrawResources {
             return;
         }
         let key = Arc::as_ptr(&image) as usize;
-        if let Some(cached) = self.graphics_cache.get_mut(&key) {
-            cached.last_used = self.graphics_clock;
+        if self.graphics_cache.contains_key(&key) {
             return;
         }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -853,43 +851,17 @@ impl DrawResources {
                 _texture: texture,
                 bind_group,
                 bytes,
-                last_used: self.graphics_clock,
             },
         );
     }
 
-    fn trim_graphics_cache(&mut self, visible: &[usize]) {
-        let mut candidates = self
-            .graphics_cache
-            .iter()
-            .filter(|(key, _)| !visible.contains(key))
-            .map(|(key, image)| (*key, image.last_used))
-            .collect::<Vec<_>>();
-        candidates.sort_unstable_by_key(|(_, last_used)| *last_used);
-        for (key, _) in candidates {
-            if let Some(image) = self.graphics_cache.remove(&key) {
-                self.graphics_cache_bytes = self.graphics_cache_bytes.saturating_sub(image.bytes);
-            }
-        }
-
-        if self.graphics_cache_bytes > GRAPHICS_CACHE_LIMIT {
-            let mut candidates = self
-                .graphics_cache
-                .iter()
-                .filter(|(key, _)| !visible.contains(key))
-                .map(|(key, image)| (*key, image.last_used))
-                .collect::<Vec<_>>();
-            candidates.sort_unstable_by_key(|(_, last_used)| *last_used);
-            for (key, _) in candidates {
-                if self.graphics_cache_bytes <= GRAPHICS_CACHE_LIMIT {
-                    break;
-                }
-                if let Some(image) = self.graphics_cache.remove(&key) {
-                    self.graphics_cache_bytes =
-                        self.graphics_cache_bytes.saturating_sub(image.bytes);
-                }
-            }
-        }
+    fn trim_graphics_cache(&mut self, visible: &HashSet<usize>) {
+        trim_graphics_cache_entries(
+            &mut self.graphics_cache,
+            &mut self.graphics_cache_bytes,
+            visible,
+            |image| image.bytes,
+        );
     }
 
     #[cfg(test)]
@@ -935,13 +907,9 @@ impl DrawResources {
         let pane = pane_draw.rect;
         let transparent = data.surface_background.0[3] < 1.0;
         if transparent && self.background_pipeline.is_none() {
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("terminal background replacement shader"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("terminal.wgsl").into()),
-            });
             self.background_pipeline = Some(pipeline(
                 device,
-                &shader,
+                &self.shader,
                 "rect_vertex",
                 "background_fragment",
                 self.format,
@@ -1116,11 +1084,8 @@ impl DrawResources {
             ));
         }
         if let Some(scrollbar) = data.scrollbar
-            && let Some(geometry) = scrollbar_geometry(
-                scrollbar,
-                crate::SurfaceSize::new(pane[2], pane[3]).unwrap(),
-                cell_height,
-            )
+            && let Some(pane_size) = crate::SurfaceSize::new(pane[2], pane[3])
+            && let Some(geometry) = scrollbar_geometry(scrollbar, pane_size, cell_height)
         {
             overlays.push(RectInstance::solid(
                 to_clip_rect(
@@ -1687,6 +1652,21 @@ fn valid_graphics_image(image: &terminal_core::GraphicsImage) -> bool {
             == Some(image.rgba.len())
 }
 
+fn trim_graphics_cache_entries<T>(
+    cache: &mut HashMap<usize, T>,
+    cache_bytes: &mut usize,
+    visible: &HashSet<usize>,
+    bytes_of: impl Fn(&T) -> usize,
+) {
+    cache.retain(|key, entry| {
+        let keep = visible.contains(key);
+        if !keep {
+            *cache_bytes = cache_bytes.saturating_sub(bytes_of(entry));
+        }
+        keep
+    });
+}
+
 fn instance_buffer_capacity(required: usize) -> usize {
     required
         .max(1)
@@ -1823,12 +1803,13 @@ fn native_gpu_test_guard() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ATLAS_CAPACITY, ATLAS_COLUMNS, DrawResources, FrameContext, GpuGlyphKey, PaneDraw,
-        changed_instance_ranges, clip_rect_to_cell, find_atlas_region, glyph_origin,
-        instance_buffer_capacity, instance_buffer_requires_allocation, scrollbar_geometry,
-        tile_span, to_clip_rect,
+        ATLAS_CAPACITY, ATLAS_COLUMNS, DrawResources, FrameContext, GRAPHICS_CACHE_LIMIT,
+        GpuGlyphKey, PaneDraw, changed_instance_ranges, clip_rect_to_cell, find_atlas_region,
+        glyph_origin, instance_buffer_capacity, instance_buffer_requires_allocation,
+        scrollbar_geometry, tile_span, to_clip_rect, trim_graphics_cache_entries,
     };
     use crate::{FontRequest, FontSystem, ScrollbarRenderData, SurfaceSize, TerminalRenderData};
+    use std::collections::{HashMap, HashSet};
     use terminal_core::{CellColor, TerminalDimensions, TerminalState, UnderlineStyle};
 
     #[test]
@@ -1989,6 +1970,27 @@ mod tests {
             vec![5..6]
         );
         assert!(changed_instance_ranges(&previous, &[1, 2, 3]).is_empty());
+    }
+
+    #[test]
+    fn graphics_cache_trim_removes_only_non_visible_entries() {
+        let mut cache = HashMap::from([(1_usize, GRAPHICS_CACHE_LIMIT + 64), (2, 512), (3, 1024)]);
+        let mut cache_bytes = cache.values().sum::<usize>();
+        let visible = HashSet::from([1_usize, 3]);
+
+        trim_graphics_cache_entries(&mut cache, &mut cache_bytes, &visible, |bytes| *bytes);
+
+        assert_eq!(
+            cache,
+            HashMap::from([(1, GRAPHICS_CACHE_LIMIT + 64), (3, 1024)])
+        );
+        assert_eq!(cache_bytes, GRAPHICS_CACHE_LIMIT + 64 + 1024);
+
+        trim_graphics_cache_entries(&mut cache, &mut cache_bytes, &HashSet::new(), |bytes| {
+            *bytes
+        });
+        assert!(cache.is_empty());
+        assert_eq!(cache_bytes, 0);
     }
 
     #[test]

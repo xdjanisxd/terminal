@@ -635,7 +635,9 @@ impl Renderer {
             "renderer frame={frame_id} event=frame-start state={:?}",
             self.diagnostic_state()
         ));
-        if self.configuration.is_none() {
+        let format = if let Some(configuration) = &self.configuration {
+            configuration.format
+        } else {
             let size = self.window.inner_size();
             emit_diagnostic(format_args!(
                 "renderer frame={frame_id} event=frame-unconfigured window_size={}x{} state={:?}",
@@ -653,7 +655,7 @@ impl Renderer {
                 "renderer frame={frame_id} event=frame-skipped reason=unconfigured-no-drawable-size"
             ));
             return RedrawOutcome::Skipped;
-        }
+        };
 
         let acquire_started = Instant::now();
         let acquisition_stage = startup_stage("surface-acquire");
@@ -671,15 +673,14 @@ impl Renderer {
                     "renderer frame={frame_id} event=surface-acquire result=ok suboptimal={suboptimal} state={:?}",
                     self.diagnostic_state()
                 ));
-                if let (Some(size), Some(configuration)) = (self.size, self.configuration.as_ref())
-                {
+                if let Some(size) = self.size {
                     let data = data.unwrap_or(&[]);
                     let opacity = self.effective_opacity();
                     let compose = opacity < 1.0 || self.custom_shader.is_some();
                     let draw_resources_created = self.draw_resources.is_none();
-                    let resources = self.draw_resources.get_or_insert_with(|| {
-                        DrawResources::new(&self.device, configuration.format)
-                    });
+                    let resources = self
+                        .draw_resources
+                        .get_or_insert_with(|| DrawResources::new(&self.device, format));
                     let graphics_images = data
                         .iter()
                         .flat_map(|(pane, _, _)| {
@@ -756,11 +757,7 @@ impl Renderer {
                                 self.cell_metrics,
                                 metrics,
                                 &self.theme,
-                                if self.transparency_supported {
-                                    self.background_opacity
-                                } else {
-                                    1.0
-                                },
+                                opacity,
                             );
                             let confirmation = show_copy_confirmation
                                 .then(|| hints::copy_confirmation(rect, metrics, &self.theme))
@@ -797,11 +794,7 @@ impl Renderer {
                                 scale,
                                 metrics,
                                 &self.theme,
-                                if self.transparency_supported {
-                                    self.background_opacity
-                                } else {
-                                    1.0
-                                },
+                                opacity,
                             );
                             resources.draw_pane(
                                 &self.device,
@@ -851,11 +844,7 @@ impl Renderer {
                                         scale,
                                         metrics,
                                         &self.theme,
-                                        if self.transparency_supported {
-                                            self.background_opacity
-                                        } else {
-                                            1.0
-                                        },
+                                        opacity,
                                     )
                                 })
                         } else if self.url_hints.is_empty()
@@ -897,7 +886,7 @@ impl Renderer {
                             &self.queue,
                             &draw_view,
                             color,
-                            self.configuration.as_ref().unwrap().format,
+                            format,
                             false,
                         );
                     }
@@ -916,14 +905,7 @@ impl Renderer {
                         let view = frame.texture.create_view(&Default::default());
                         let mut color = self.theme.background.0;
                         color[3] = self.effective_opacity();
-                        clear_background(
-                            &self.device,
-                            &self.queue,
-                            &view,
-                            color,
-                            self.configuration.as_ref().unwrap().format,
-                            true,
-                        );
+                        clear_background(&self.device, &self.queue, &view, color, format, true);
                     } else {
                         self.queue.submit(std::iter::empty());
                     }

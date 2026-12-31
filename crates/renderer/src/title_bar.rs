@@ -55,7 +55,7 @@ pub(crate) fn drawing(
             column,
             width,
             character,
-            text: RenderText::Combined(character.to_string()),
+            text: RenderText::scalar(character),
             foreground: theme.ui.muted,
             background,
             underline: terminal_core::UnderlineStyle::Disabled,

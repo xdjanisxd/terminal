@@ -3,6 +3,7 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=../../.git/HEAD");
     println!("cargo:rerun-if-changed=../../.git/refs/heads");
+    println!("cargo:rerun-if-changed=../../.git/refs/tags");
     println!("cargo:rerun-if-changed=../../.git/packed-refs");
     let version = Command::new("git")
         .args(["describe", "--tags", "--long", "--always"])

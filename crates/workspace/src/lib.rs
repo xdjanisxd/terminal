@@ -263,6 +263,18 @@ impl Layout {
             }
         }
     }
+    fn pane_count(&self) -> usize {
+        match self {
+            Self::Pane(_) => 1,
+            Self::Split { first, second, .. } => first.pane_count() + second.pane_count(),
+        }
+    }
+    fn pane_ids(&self) -> LayoutPaneIds<'_> {
+        LayoutPaneIds {
+            next: Some(self),
+            stack: Vec::new(),
+        }
+    }
     fn panes(&self, output: &mut Vec<Pane>) {
         match self {
             Self::Pane(pane) => output.push(pane.clone()),
@@ -290,20 +302,30 @@ impl Layout {
         }
     }
     fn remove(&mut self, target: PaneId) -> bool {
-        match self {
-            Self::Pane(_) => false,
+        let keep_first = match self {
+            Self::Pane(_) => return false,
             Self::Split { first, second, .. } => {
                 if matches!(first.as_ref(), Self::Pane(pane) if pane.id == target) {
-                    *self = *second.clone();
-                    true
+                    false
                 } else if matches!(second.as_ref(), Self::Pane(pane) if pane.id == target) {
-                    *self = *first.clone();
                     true
                 } else {
-                    first.remove(target) || second.remove(target)
+                    return first.remove(target) || second.remove(target);
                 }
             }
-        }
+        };
+        let placeholder = Self::Pane(Pane {
+            id: PaneId(0),
+            session: SessionId(0),
+            startup: SessionDefinition::LocalShell,
+            project_root: None,
+            startup_command: None,
+        });
+        let Self::Split { first, second, .. } = std::mem::replace(self, placeholder) else {
+            unreachable!();
+        };
+        *self = if keep_first { *first } else { *second };
+        true
     }
     fn definition(&self) -> LayoutDefinition {
         match self {
@@ -323,6 +345,28 @@ impl Layout {
                 first: Box::new(first.definition()),
                 second: Box::new(second.definition()),
             },
+        }
+    }
+}
+
+struct LayoutPaneIds<'a> {
+    next: Option<&'a Layout>,
+    stack: Vec<&'a Layout>,
+}
+
+impl<'a> Iterator for LayoutPaneIds<'a> {
+    type Item = PaneId;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let node = self.next.take().or_else(|| self.stack.pop())?;
+            match node {
+                Layout::Pane(pane) => return Some(pane.id),
+                Layout::Split { first, second, .. } => {
+                    self.stack.push(second);
+                    self.next = Some(first);
+                }
+            }
         }
     }
 }
@@ -401,6 +445,18 @@ impl Tab {
         let mut panes = Vec::new();
         self.layout.panes(&mut panes);
         panes
+    }
+    /// Iterates pane IDs in the same left-to-right layout traversal order as [`Tab::panes`].
+    pub fn pane_ids(&self) -> impl Iterator<Item = PaneId> + '_ {
+        self.layout.pane_ids()
+    }
+    /// Returns the number of panes in this tab without cloning layout leaves.
+    pub fn pane_count(&self) -> usize {
+        self.layout.pane_count()
+    }
+    /// Returns whether `pane_id` belongs to this tab without allocating.
+    pub fn contains_pane(&self, pane_id: PaneId) -> bool {
+        self.layout.contains_pane(pane_id)
     }
     pub fn is_zoomed(&self) -> bool {
         self.zoomed
@@ -551,7 +607,7 @@ impl Workspace {
     }
     pub fn toggle_zoom(&mut self) -> bool {
         let tab = &mut self.tabs[self.active_tab];
-        if !tab.zoomed && tab.panes().len() < 2 {
+        if !tab.zoomed && tab.pane_count() < 2 {
             return false;
         }
         tab.zoomed = !tab.zoomed;
@@ -578,6 +634,14 @@ impl Workspace {
     }
     pub fn panes(&self) -> Vec<Pane> {
         self.tabs.iter().flat_map(Tab::panes).collect()
+    }
+    /// Iterates pane IDs across all tabs in the same order as [`Workspace::panes`].
+    pub fn pane_ids(&self) -> impl Iterator<Item = PaneId> + '_ {
+        self.tabs.iter().flat_map(Tab::pane_ids)
+    }
+    /// Returns the total number of panes across all tabs without cloning panes.
+    pub fn pane_count(&self) -> usize {
+        self.tabs.iter().map(Tab::pane_count).sum()
     }
     pub fn new_tab(&mut self) -> PaneId {
         let root = self.tabs[self.active_tab].project_root.clone();
@@ -621,13 +685,11 @@ impl Workspace {
     }
     pub fn focus_pane(&mut self, delta: isize) -> PaneId {
         let tab = &mut self.tabs[self.active_tab];
-        let panes = tab.panes();
-        let current = panes
-            .iter()
-            .position(|pane| pane.id == tab.active_pane)
-            .unwrap();
-        tab.active_pane =
-            panes[(current as isize + delta).rem_euclid(panes.len() as isize) as usize].id;
+        let count = tab.pane_count();
+        let current = tab.pane_ids().position(|id| id == tab.active_pane).unwrap();
+        let target = (current as isize + delta).rem_euclid(count as isize) as usize;
+        let next_active = tab.pane_ids().nth(target).unwrap();
+        tab.active_pane = next_active;
         tab.active_pane
     }
     /// Moves to a pane sharing an edge in the requested direction. Zoom does
@@ -699,7 +761,7 @@ impl Workspace {
     }
     pub fn focus_pane_id(&mut self, pane_id: PaneId) -> bool {
         let tab = &mut self.tabs[self.active_tab];
-        if tab.active_pane == pane_id || !tab.panes().iter().any(|pane| pane.id == pane_id) {
+        if tab.active_pane == pane_id || !tab.contains_pane(pane_id) {
             return false;
         }
         tab.active_pane = pane_id;
@@ -712,13 +774,10 @@ impl Workspace {
     /// Removes a pane in any tab without moving focus away from surviving panes.
     /// The final pane is retained; the application owns final-session shutdown.
     pub fn close_pane(&mut self, active: PaneId) -> Option<PaneId> {
-        let tab_index = self
-            .tabs
-            .iter()
-            .position(|tab| tab.panes().iter().any(|pane| pane.id == active))?;
+        let tab_index = self.tabs.iter().position(|tab| tab.contains_pane(active))?;
         let tab = &mut self.tabs[tab_index];
-        let panes = tab.panes();
-        if panes.len() == 1 {
+        let count = tab.pane_count();
+        if count == 1 {
             if self.tabs.len() == 1 {
                 return None;
             }
@@ -729,13 +788,13 @@ impl Workspace {
                 self.active_tab = self.active_tab.min(self.tabs.len() - 1);
             }
         } else {
-            let position = panes.iter().position(|pane| pane.id == active).unwrap();
+            let position = tab.pane_ids().position(|id| id == active).unwrap();
             assert!(tab.layout.remove(active));
             if tab.active_pane == active {
-                let remaining = tab.panes();
-                tab.active_pane = remaining[position.min(remaining.len() - 1)].id;
+                let next_active = tab.pane_ids().nth(position.min(count - 2)).unwrap();
+                tab.active_pane = next_active;
             }
-            if tab.panes().len() == 1 {
+            if count == 2 {
                 tab.zoomed = false;
             }
         }
@@ -747,18 +806,12 @@ impl Workspace {
             tabs: self
                 .tabs
                 .iter()
-                .map(|tab| {
-                    let panes = tab.panes();
-                    TabDefinition {
-                        title: tab.title.clone(),
-                        custom_title: tab.custom_title.clone(),
-                        project_root: tab.project_root.clone(),
-                        layout: tab.layout.definition(),
-                        active_pane: panes
-                            .iter()
-                            .position(|pane| pane.id == tab.active_pane)
-                            .unwrap(),
-                    }
+                .map(|tab| TabDefinition {
+                    title: tab.title.clone(),
+                    custom_title: tab.custom_title.clone(),
+                    project_root: tab.project_root.clone(),
+                    layout: tab.layout.definition(),
+                    active_pane: tab.pane_ids().position(|id| id == tab.active_pane).unwrap(),
                 })
                 .collect(),
             active_tab: self.active_tab,
@@ -769,17 +822,15 @@ impl Workspace {
     }
     pub fn pane_launch(&self, pane_id: PaneId) -> Option<(Option<PathBuf>, SessionDefinition)> {
         self.tabs.iter().find_map(|tab| {
-            tab.panes()
-                .into_iter()
-                .find(|pane| pane.id == pane_id)
-                .map(|pane| {
-                    (
-                        pane.project_root
-                            .or_else(|| tab.project_root.clone())
-                            .or_else(|| self.project_root.clone()),
-                        pane.startup,
-                    )
-                })
+            tab.layout.find_pane(pane_id).map(|pane| {
+                (
+                    pane.project_root
+                        .clone()
+                        .or_else(|| tab.project_root.clone())
+                        .or_else(|| self.project_root.clone()),
+                    pane.startup.clone(),
+                )
+            })
         })
     }
     pub fn pane_startup_command(&self, pane_id: PaneId) -> Option<&str> {
@@ -1528,5 +1579,56 @@ mod tests {
         assert_eq!(workspace.active_pane(), other_tab);
         workspace.focus_tab(-1);
         assert_eq!(workspace.active_pane(), right);
+    }
+
+    #[test]
+    fn pane_ids_count_and_contains_match_panes_order_and_survive_splits_and_removals() {
+        let mut workspace = Workspace::default();
+        let first = workspace.active_pane();
+        assert_eq!(workspace.pane_count(), 1);
+        assert_eq!(workspace.pane_ids().collect::<Vec<_>>(), vec![first]);
+        assert!(workspace.active_tab().contains_pane(first));
+
+        // Build a nested tree with splits in both branches and across tabs.
+        let second = workspace.split_active(SplitAxis::Vertical);
+        workspace.focus_pane_id(first);
+        let third = workspace.split_active(SplitAxis::Horizontal);
+        workspace.focus_pane_id(second);
+        let fourth = workspace.split_active(SplitAxis::Horizontal);
+        let tab2_first = workspace.new_tab();
+        let tab2_second = workspace.split_active(SplitAxis::Vertical);
+        workspace.focus_tab(1);
+
+        let tab0 = &workspace.tabs()[0];
+        let tab0_expected: Vec<_> = tab0.panes().into_iter().map(|pane| pane.id).collect();
+        assert_eq!(tab0.pane_ids().collect::<Vec<_>>(), tab0_expected);
+        assert_eq!(tab0.pane_count(), tab0_expected.len());
+        assert!(tab0.contains_pane(third));
+        assert!(!tab0.contains_pane(tab2_first));
+
+        let ws_expected: Vec<_> = workspace.panes().into_iter().map(|pane| pane.id).collect();
+        assert_eq!(workspace.pane_ids().collect::<Vec<_>>(), ws_expected);
+        assert_eq!(workspace.pane_count(), ws_expected.len());
+
+        // Removing a leaf whose sibling is a Split moves the subtree intact.
+        assert_eq!(workspace.close_pane(fourth), Some(fourth));
+        let ws_after_remove: Vec<_> = workspace.panes().into_iter().map(|pane| pane.id).collect();
+        assert_eq!(workspace.pane_ids().collect::<Vec<_>>(), ws_after_remove);
+        assert_eq!(workspace.pane_count(), ws_after_remove.len());
+        assert!(!workspace.tabs()[0].contains_pane(fourth));
+        assert!(workspace.tabs()[1].contains_pane(tab2_second));
+
+        // Removing a leaf whose sibling is also a Split (first branch) moves the Split child.
+        assert_eq!(workspace.close_pane(first), Some(first));
+        let ws_after_second_remove: Vec<_> =
+            workspace.panes().into_iter().map(|pane| pane.id).collect();
+        assert_eq!(
+            workspace.pane_ids().collect::<Vec<_>>(),
+            ws_after_second_remove
+        );
+        assert_eq!(workspace.pane_count(), ws_after_second_remove.len());
+        assert!(!workspace.tabs()[0].contains_pane(first));
+        assert!(workspace.tabs()[0].contains_pane(third));
+        assert!(workspace.tabs()[0].contains_pane(second));
     }
 }
